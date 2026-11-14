@@ -25,7 +25,7 @@ namespace Tarinoi.Editor.Codegen
         /// Version of the core set this package scaffolds. Matches the version line in
         /// the public core functions document.
         /// </summary>
-        public const string Version = "0.0.1";
+        public const string Version = "0.2.0";
 
         /// <summary>Identifier of the function collection holding the set: <c>Fn.tarinoi.*</c>.</summary>
         public const string Collection = "tarinoi";
@@ -48,9 +48,12 @@ namespace Tarinoi.Editor.Codegen
         /// </summary>
         public static readonly IReadOnlyList<string> Order = new[]
         {
-            "SetFlag", "ClearFlag", "ToggleFlag", "SetCounter", "IncrementCounter", "SetText",
+            "SetFlag", "ClearFlag", "ToggleFlag", "SetFlagTo", "SetCounter", "IncrementCounter", "SetText",
             "FlagIsSet", "NumberEquals", "NumberAtLeast", "NumberGreaterThan", "NumberAtMost",
             "NumberLessThan", "StringEquals",
+            "Min", "Max", "Clamp", "Abs", "Round", "RoundToPlaces", "Floor", "Ceiling", "Truncate",
+            "Random", "RandomInteger", "Chance", "NumberToString", "StringToNumber",
+            "CardVisited", "CardVisitCount",
         };
 
         sealed class Body
@@ -108,6 +111,62 @@ namespace Tarinoi.Editor.Codegen
                 "Returns true if a and b equal each other. Both must be strings. An unset text "
                 + "variable is treated as empty. Use the NOT operator in conditions to negate.",
                 "Text(a) == Text(b)"),
+            ["SetFlagTo"] = Mutator(new[] { "flagRef", "value" },
+                "Set a flag to a value, which must be true or false.",
+                "Write(flagRef, Flag(value))"),
+            ["Min"] = Numeric(new[] { "a", "b" }, "Returns the smaller of a and b.",
+                "System.Math.Min(Number(a), Number(b))"),
+            ["Max"] = Numeric(new[] { "a", "b" }, "Returns the larger of a and b.",
+                "System.Math.Max(Number(a), Number(b))"),
+            ["Clamp"] = Numeric(new[] { "n", "min", "max" },
+                "Returns n, raised to min if it is below it and lowered to max if it is above it.",
+                "System.Math.Min(System.Math.Max(Number(n), Number(min)), Number(max))"),
+            ["Abs"] = Numeric(new[] { "n" }, "Returns n without its sign: 3 for both 3 and -3.",
+                "System.Math.Abs(Number(n))"),
+            ["Round"] = Numeric(new[] { "n" },
+                "Returns n rounded to the nearest whole number. Halves round away from zero: 2.5 "
+                + "becomes 3, -2.5 becomes -3.",
+                "RoundHalfAwayFromZero(Number(n), 0)"),
+            ["RoundToPlaces"] = Numeric(new[] { "n", "places" },
+                "Returns n rounded to the given number of decimal places, halves away from zero: "
+                + "RoundToPlaces(2.345, 2) is 2.35.",
+                "RoundTo(Number(n), places)"),
+            ["Floor"] = Numeric(new[] { "n" }, "Returns n rounded down: 2.7 becomes 2, -2.3 becomes -3.",
+                "System.Math.Floor(Number(n))"),
+            ["Ceiling"] = Numeric(new[] { "n" }, "Returns n rounded up: 2.3 becomes 3, -2.7 becomes -2.",
+                "NoNegativeZero(System.Math.Ceiling(Number(n)))"),
+            ["Truncate"] = Numeric(new[] { "n" },
+                "Returns the whole-number part of n, dropping the fraction: 2.7 becomes 2, -2.7 becomes -2.",
+                "NoNegativeZero(System.Math.Truncate(Number(n)))"),
+            ["Random"] = Numeric(new string[0],
+                "Returns a random number from 0 up to, but not including, 1.",
+                "Rng.NextDouble()"),
+            ["RandomInteger"] = Numeric(new[] { "min", "max" },
+                "Returns a random whole number from min to max, both included: RandomInteger(1, 6) rolls a die.",
+                "RollInteger(Number(min), Number(max))"),
+            ["Chance"] = Predicate(new[] { "probability" },
+                "Returns true with the given probability, from 0 (never) to 1 (always): Chance(0.3) "
+                + "is true 30% of the time.",
+                "Rng.NextDouble() < Number(probability)"),
+            ["NumberToString"] = new Body
+            {
+                Args = new[] { "n" }, Returns = "string",
+                Doc = "Returns n as text, written the same way in every language: 4.5, never 4,5. "
+                      + "Whole numbers have no decimals.",
+                Expression = "Dispatcher.FormatNumber(Number(n))",
+            },
+            ["StringToNumber"] = Numeric(new[] { "s" },
+                "Returns the number written in s, with a point for decimals: \"4.5\" gives 4.5. Text "
+                + "that is not a number is an error.",
+                "ParseNumber(Text(s))"),
+            ["CardVisited"] = Predicate(new[] { "card" },
+                "Returns true if the flow has passed through the card before, in this playthrough. "
+                + "The current visit counts only once the flow leaves the card.",
+                "VisitCount(card) > 0"),
+            ["CardVisitCount"] = Numeric(new[] { "card" },
+                "Returns how many times the flow has passed through the card, in this playthrough. "
+                + "The current visit counts only once the flow leaves the card.",
+                "VisitCount(card)"),
         };
 
         static Body Mutator(string[] args, string doc, string expression) =>
@@ -115,6 +174,9 @@ namespace Tarinoi.Editor.Codegen
 
         static Body Predicate(string[] args, string doc, string expression) =>
             new Body { Args = args, Returns = "bool", Doc = doc, Expression = expression };
+
+        static Body Numeric(string[] args, string doc, string expression) =>
+            new Body { Args = args, Returns = "double", Doc = doc, Expression = expression };
 
         /// <summary>
         /// Renders the scaffold for the declarations synced in the <c>tarinoi</c> collection.
@@ -326,6 +388,95 @@ namespace Tarinoi.Editor.Codegen
             w.Line("    value is VarRef variable");
             w.Line("        ? $\"{variable} = {variable.Value ?? \"unset\"}\"");
             w.Line("        : $\"{value ?? \"null\"} ({value?.GetType().Name ?? \"null\"})\";");
+            w.Line();
+
+            w.Doc("Rounds half away from zero to <c>places</c> decimals: 2.5 → 3, -2.5 → -3, 2.345 at 2 "
+                  + "places → 2.35. The scaled value is first cut to 15 significant digits, so the "
+                  + "binary representation of the input doesn't decide a half (2.345 * 100 is "
+                  + "234.49999999999997).");
+            w.Line("static double RoundHalfAwayFromZero(double n, int places)");
+            w.Open();
+            w.Line("var factor = System.Math.Pow(10, places);");
+            w.Line("var scaled = double.Parse((System.Math.Abs(n) * factor).ToString(\"G15\", CultureInfo.InvariantCulture),");
+            w.Line("    CultureInfo.InvariantCulture);");
+            w.Line("return NoNegativeZero(System.Math.Sign(n) * System.Math.Round(scaled, System.MidpointRounding.AwayFromZero) / factor);");
+            w.Close();
+            w.Line();
+
+            w.Doc("RoundToPlaces: <c>places</c> must be a whole number, 0 or more.");
+            w.Line("static double RoundTo(double n, object places)");
+            w.Open();
+            w.Line("var count = Number(places);");
+            w.Line("if (count != System.Math.Floor(count) || count < 0)");
+            w.Open();
+            w.Line("TarinoiLog.Error($\"Core functions: RoundToPlaces needs a whole number of places, 0 or more, not {Describe(places)}.\");");
+            w.Line("return 0d;");
+            w.Close();
+            w.Line();
+            w.Line("return RoundHalfAwayFromZero(n, (int)count);");
+            w.Close();
+            w.Line();
+
+            w.Line("static double NoNegativeZero(double x) => x == 0 ? 0d : x;");
+            w.Line();
+
+            w.Doc("The random numbers behind Random, RandomInteger and Chance. Replace it to seed the "
+                  + "rolls, or to use your game's own generator.");
+            w.Line("protected static System.Random Rng = new System.Random();");
+            w.Line();
+
+            w.Doc("A whole number from min to max, both included, whichever order they come in.");
+            w.Line("static double RollInteger(double min, double max)");
+            w.Open();
+            w.Line("var low = System.Math.Ceiling(System.Math.Min(min, max));");
+            w.Line("var high = System.Math.Floor(System.Math.Max(min, max));");
+            w.Line("if (high < low)");
+            w.Open();
+            w.Line("TarinoiLog.Error($\"Core functions: no whole number lies between {min} and {max}.\");");
+            w.Line("return 0d;");
+            w.Close();
+            w.Line();
+            w.Line("return low + System.Math.Floor(Rng.NextDouble() * (high - low + 1));");
+            w.Close();
+            w.Line();
+
+            w.Doc("StringToNumber: an optional sign, digits with a point for decimals, an optional exponent.");
+            w.Line("static double ParseNumber(string text)");
+            w.Open();
+            w.Line("text = text.Trim();");
+            w.Line("if (!System.Text.RegularExpressions.Regex.IsMatch(text, @\"^[+-]?(\\d+(\\.\\d*)?|\\.\\d+)([eE][+-]?\\d+)?$\"))");
+            w.Open();
+            w.Line("TarinoiLog.Error($\"Core functions: not a number: \\\"{text}\\\".\");");
+            w.Line("return 0d;");
+            w.Close();
+            w.Line();
+            w.Line("return double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);");
+            w.Close();
+            w.Line();
+
+            w.Line("// -------------------------------------------------------------------------");
+            w.Line("// Visit counts, for CardVisited and CardVisitCount. They come from the");
+            w.Line("// runtime, which counts a visit each time the flow leaves a card; set Visits to");
+            w.Line("// read them from somewhere else.");
+            w.Line("// -------------------------------------------------------------------------");
+            w.Line();
+            w.Doc("Where visit counts come from: <see cref=\"TarinoiRuntime.Instance\"/> when null.");
+            w.Line("public IVisitCounts Visits { get; set; }");
+            w.Line();
+            w.Doc("The visit count of a card argument: <c>Card.&lt;document id&gt;</c> arrives as the "
+                  + "id, <c>Card.CurrentContextCard</c> as the card itself.");
+            w.Line("int VisitCount(object card)");
+            w.Open();
+            w.Line("var visits = Visits ?? TarinoiRuntime.Instance;");
+            w.Line("var cardId = card is string id ? id : card != null && !(card is VarRef) ? visits.ContextCardId : null;");
+            w.Line("if (string.IsNullOrEmpty(cardId))");
+            w.Open();
+            w.Line("TarinoiLog.Error($\"Core functions: not a card: {Describe(card)}.\");");
+            w.Line("return 0;");
+            w.Close();
+            w.Line();
+            w.Line("return visits.GetVisitCount(cardId);");
+            w.Close();
         }
 
         static IEnumerable<FunctionDecl> Ordered(IEnumerable<FunctionDecl> decls)

@@ -38,7 +38,7 @@ namespace Tarinoi
     /// the game keeps running.
     /// </para>
     /// </remarks>
-    public sealed class TarinoiRuntime : IEntityCache
+    public sealed class TarinoiRuntime : IEntityCache, IVisitCounts
     {
         // -------------------------------------------------------------------------
         // Events
@@ -127,6 +127,9 @@ namespace Tarinoi
         TarinoiSettings _settings;
         TarinoiDb _db;
         Dispatcher _dispatcher;
+
+        /// <summary>The expression evaluator, for tests.</summary>
+        internal Dispatcher Dispatcher => _dispatcher;
         SynchronizationContext _mainThread;
 
         string _currentCollectionId = "";
@@ -147,6 +150,20 @@ namespace Tarinoi
         readonly HashSet<string> _sessionVisitedChoices = new HashSet<string>();
 
         readonly List<string> _pendingSystemLines = new List<string>();
+
+        /// <summary>
+        /// How many times the flow has left each card, by document id, for the core
+        /// functions <c>CardVisited</c> and <c>CardVisitCount</c>.
+        /// </summary>
+        /// <remarks>
+        /// A visit counts when the flow leaves a card, after its function calls have run,
+        /// and is added at the end of the step — once the flow reaches its next stop — as
+        /// in-app playback counts it. Kept for the whole playthrough, across dialogues: save
+        /// it with the game and restore it on load.
+        /// </remarks>
+        public Dictionary<string, int> VisitCounts { get; } = new Dictionary<string, int>();
+
+        readonly List<string> _pendingVisits = new List<string>();
         string _pendingNavTarget = "";
 
         // Layer-merged caches of everything that isn't a card, rebuilt after each sync.
@@ -373,6 +390,7 @@ namespace Tarinoi
                 return;
             }
 
+            FlushVisits();
             State = DialogueState.Idle;
             _currentCollectionId = collectionId;
             _visited.Clear();
@@ -409,10 +427,12 @@ namespace Tarinoi
                 return;
             }
 
+            FlushVisits();
             var card = _currentCard;
             var cardId = _currentCardId;
             var collectionId = _currentCollectionId;
             State = DialogueState.Idle;
+            RecordVisit(cardId);
             await FollowConnectionsAsync(card, cardId, collectionId);
         }
 
@@ -437,11 +457,14 @@ namespace Tarinoi
             _choices = new List<DialogueChoice>();
             _sessionVisitedChoices.Add(chosen.CardId);
 
+            // The line as the player saw it, before the card's own functions change state.
+            var line = MakeLineData(chosen.Card, chosen.CardId, chosen.CollectionId, chosen.Line);
+
             // Functions run only for the option actually taken — evaluating the others
             // would fire their side effects for lines the player never saw.
             EvalCardFunctions(chosen.Card, chosen.CardId);
+            RecordVisit(chosen.CardId);
 
-            var line = MakeLineData(chosen.Card, chosen.CardId, chosen.CollectionId);
             ChoiceMade?.Invoke(line);
 
             await FollowConnectionsAsync(chosen.Card, chosen.CardId, chosen.CollectionId);
@@ -545,7 +568,7 @@ namespace Tarinoi
         async Task ProcessCardAsync(JObject card, string cardId, string collectionId)
         {
             var condition = Str(Obj(card, "input_pin")?["condition"]);
-            if (condition.Length > 0 && !EvalGuarded(condition, $"input_pin on card '{cardId}'"))
+            if (condition.Length > 0 && !EvalGuarded(condition, card, cardId))
             {
                 // The card refused entry; keep walking from it rather than stopping.
                 await FollowConnectionsAsync(card, cardId, collectionId);
@@ -560,6 +583,7 @@ namespace Tarinoi
             if (baseRef != "line")
             {
                 EvalCardFunctions(card, cardId);
+                RecordVisit(cardId);
             }
 
             switch (baseRef)
@@ -603,10 +627,14 @@ namespace Tarinoi
                 _choices = new List<DialogueChoice> { MakeChoice(card, cardId, collectionId, 0) };
                 State = DialogueState.PcChoice;
                 _visited.Clear();
+                FlushVisits();
                 ChoicesReady?.Invoke(_choices);
                 return;
             }
 
+            // The line's values are filled in before its own functions run, so the text
+            // reflects the state the player is reacting to.
+            var lineData = MakeLineData(card, cardId, collectionId);
             EvalCardFunctions(card, cardId);
 
             // An NPC line counts as seen the moment it is displayed; a PC line only
@@ -618,7 +646,8 @@ namespace Tarinoi
             _currentCardId = cardId;
             _currentCollectionId = collectionId;
             _visited.Clear();
-            LineReady?.Invoke(MakeLineData(card, cardId, collectionId));
+            FlushVisits();
+            LineReady?.Invoke(lineData);
         }
 
         /// <summary>
@@ -631,7 +660,7 @@ namespace Tarinoi
         /// </remarks>
         async Task FollowConnectionsAsync(JObject card, string cardId, string collectionId)
         {
-            _dispatcher?.SetContextCard(card);
+            _dispatcher?.SetContextCard(card, cardId);
 
             var connections = card["connections"] as JArray;
             if (connections == null || connections.Count == 0)
@@ -747,6 +776,7 @@ namespace Tarinoi
             _currentCardId = cardId;
             _currentCollectionId = collectionId;
             State = DialogueState.AwaitingPin;
+            FlushVisits();
             PinChoiceNeeded?.Invoke(namedPins.Keys.ToList());
         }
 
@@ -764,6 +794,7 @@ namespace Tarinoi
             _currentCardId = DialogueLine.SystemCardId;
             _currentCollectionId = collectionId;
             State = DialogueState.NpcLine;
+            FlushVisits();
 
             LineReady?.Invoke(new DialogueLine
             {
@@ -773,6 +804,7 @@ namespace Tarinoi
                 EntityLabel = "",
                 LineMode = "system",
                 Line = message,
+                LineRaw = message,
                 BaseRef = "",
                 TemplateRef = "",
                 Data = new JObject(),
@@ -821,7 +853,7 @@ namespace Tarinoi
                 }
 
                 var condition = Str(Obj(card, "input_pin")?["condition"]);
-                if (condition.Length > 0 && !EvalGuarded(condition, $"input_pin on card '{targetId}'"))
+                if (condition.Length > 0 && !EvalGuarded(condition, card, targetId))
                 {
                     continue;
                 }
@@ -865,6 +897,7 @@ namespace Tarinoi
 
             State = DialogueState.PcChoice;
             _visited.Clear();
+            FlushVisits();
             ChoicesReady?.Invoke(_choices);
         }
 
@@ -998,7 +1031,9 @@ namespace Tarinoi
         // -------------------------------------------------------------------------
 
         /// <summary>
-        /// Runs every <c>Fn.*</c> expression stored in a card's data.
+        /// Runs the side-effect expressions in a card's data: every value that is, as a
+        /// whole, one <c>Fn.*</c> call. A line's text is never one, even when its
+        /// <c>{{ }}</c> values call functions.
         /// </summary>
         /// <remarks>
         /// Order follows the card's <c>props</c> declaration, since these calls have side
@@ -1028,9 +1063,11 @@ namespace Tarinoi
                 }
             }
 
+            var isLine = Str(card["base_ref"]) == "line";
             var calls = data.Properties()
                 .Where(p => p.Value.Type == JTokenType.String
-                            && ((string)p.Value).StartsWith("Fn.", StringComparison.Ordinal))
+                            && !(isLine && p.Name == "line")
+                            && IsSideEffect((string)p.Value))
                 .Select(p => new
                 {
                     Name = p.Name,
@@ -1039,6 +1076,8 @@ namespace Tarinoi
                 })
                 .OrderBy(c => c.Order)
                 .ToList();
+
+            _dispatcher.SetContextCard(card, cardId);
 
             foreach (var call in calls)
             {
@@ -1060,6 +1099,14 @@ namespace Tarinoi
         }
 
         /// <summary>
+        /// Whether a card data value is a side effect: one <c>Fn.*</c> call, the whole value.
+        /// An unfilled template (<c>$</c>) counts, so that it is reported rather than ignored.
+        /// </summary>
+        bool IsSideEffect(string value) =>
+            _dispatcher.IsCallExpression(value)
+            || (value.StartsWith("Fn.", StringComparison.Ordinal) && value.Contains("$"));
+
+        /// <summary>
         /// Evaluates a condition, treating an unfilled template as satisfied.
         /// </summary>
         /// <remarks>
@@ -1067,16 +1114,22 @@ namespace Tarinoi
         /// condition would silently hide content while the author is still working, so it
         /// passes with a warning instead.
         /// </remarks>
-        bool EvalGuarded(string condition, string where)
+        bool EvalGuarded(string condition, JObject card, string cardId)
         {
             if (condition.Contains("$"))
             {
-                TarinoiLog.Warn($"TarinoiRuntime: unfilled template in the condition on {where} "
-                                + $"({condition}) — treating it as met.");
+                TarinoiLog.Warn($"TarinoiRuntime: unfilled template in the condition on input_pin on "
+                                + $"card '{cardId}' ({condition}) — treating it as met.");
                 return true;
             }
 
-            return _dispatcher != null && _dispatcher.EvalCondition(condition);
+            if (_dispatcher == null)
+            {
+                return false;
+            }
+
+            _dispatcher.SetContextCard(card, cardId);
+            return _dispatcher.EvalCondition(condition);
         }
 
         // -------------------------------------------------------------------------
@@ -1105,6 +1158,7 @@ namespace Tarinoi
             LoadLists();
 
             _dispatcher?.SetLists(_lists);
+            LoadExpressionContext();
         }
 
         void LoadCollections()
@@ -1223,6 +1277,122 @@ namespace Tarinoi
             }
         }
 
+        /// <summary>
+        /// Hands the dispatcher what expressions read besides lists: declared variable
+        /// types (for unset variables), declared function effects (lines call only pure
+        /// functions), and entities with their templates (for <c>Ent.*</c>).
+        /// </summary>
+        void LoadExpressionContext()
+        {
+            if (_dispatcher == null)
+            {
+                return;
+            }
+
+            var variableTypes = new Dictionary<string, string>();
+            var functionEffects = new Dictionary<string, string>();
+            var declarations = _db.Query<DocumentRow>(
+                "SELECT * FROM documents WHERE document_type IN ('variable-declaration', 'function-declaration')");
+            foreach (var row in LayerFilter.Merge(declarations, _db.CommittedOnly))
+            {
+                var payload = Parse(row.Payload);
+                if (payload == null || !_collectionIdentifiers.TryGetValue(row.CollectionId, out var group)
+                                    || string.IsNullOrEmpty(group))
+                {
+                    continue;
+                }
+
+                var key = group + "." + row.Identifier;
+                if (row.DocumentType == "variable-declaration")
+                {
+                    variableTypes[key] = Str(payload["data_type"]);
+                }
+                else
+                {
+                    functionEffects[key] = Str(payload["function_effect"]);
+                }
+            }
+
+            var templates = new Dictionary<string, JObject>();
+            var templateRows = _db.Query<DocumentRow>("SELECT * FROM documents WHERE document_type = 'entity-template'");
+            foreach (var row in LayerFilter.Merge(templateRows, _db.CommittedOnly))
+            {
+                var payload = Parse(row.Payload);
+                if (payload != null && !string.IsNullOrEmpty(row.Identifier))
+                {
+                    templates[row.Identifier] = payload;
+                }
+            }
+
+            var entities = new Dictionary<string, Dispatcher.EntityEntry>();
+            var entityRows = _db.Query<DocumentRow>("SELECT * FROM documents WHERE document_type = 'entity'");
+            foreach (var row in LayerFilter.Merge(entityRows, _db.CommittedOnly))
+            {
+                var payload = Parse(row.Payload);
+                if (payload == null || string.IsNullOrEmpty(row.Identifier)
+                                    || !_collections.TryGetValue(row.CollectionId, out var collection))
+                {
+                    continue;
+                }
+
+                var templateRef = Str(Obj(collection, "template_opts")?["template_ref"]);
+                _collectionIdentifiers.TryGetValue(row.CollectionId, out var group);
+                templates.TryGetValue(templateRef, out var template);
+                entities[$"{templateRef}/{group}/{row.Identifier}"] = new Dispatcher.EntityEntry
+                {
+                    Document = new JObject { ["identifier"] = row.Identifier, ["payload"] = payload },
+                    Template = template ?? new JObject(),
+                };
+            }
+
+            _dispatcher.SetVariableTypes(variableTypes);
+            _dispatcher.SetFunctionEffects(functionEffects);
+            _dispatcher.SetEntities(entities);
+        }
+
+        /// <summary>How many times the flow has left the card. See <see cref="VisitCounts"/>.</summary>
+        public int GetVisitCount(string cardId) =>
+            cardId != null && VisitCounts.TryGetValue(cardId, out var count) ? count : 0;
+
+        /// <summary>
+        /// The document id of the card whose condition, call or line is being evaluated:
+        /// the card <c>Card.CurrentContextCard</c> names.
+        /// </summary>
+        public string ContextCardId => _dispatcher?.ContextCardId ?? "";
+
+        /// <summary>Notes a visit to a card the flow is leaving, after its functions have run.</summary>
+        void RecordVisit(string cardId)
+        {
+            if (!string.IsNullOrEmpty(cardId) && cardId != DialogueLine.SystemCardId)
+            {
+                _pendingVisits.Add(cardId);
+            }
+        }
+
+        /// <summary>Counts the visits of the step that just reached a stop.</summary>
+        void FlushVisits()
+        {
+            foreach (var cardId in _pendingVisits)
+            {
+                VisitCounts[cardId] = GetVisitCount(cardId) + 1;
+            }
+
+            _pendingVisits.Clear();
+        }
+
+        /// <summary>A line card's text with its <c>{{ }}</c> values filled in, against the current state.</summary>
+        string RenderLine(JObject card, string cardId)
+        {
+            var raw = Str((card["data"] as JObject)?["line"]);
+            if (_dispatcher == null || !raw.Contains("{{"))
+            {
+                return raw;
+            }
+
+            _dispatcher.SetContextCard(card, cardId);
+            return _dispatcher.RenderLine(raw);
+        }
+
         /// <summary>Entity payload lookup, used by the document store.</summary>
         public JObject GetEntity(string identifier)
         {
@@ -1270,14 +1440,16 @@ namespace Tarinoi
                 CollectionId = collectionId,
                 EntityRef = Str(card["entity_ref"]),
                 LineMode = Str(card["line_mode"]),
-                Line = Str(data?["line"]),
+                Line = RenderLine(card, cardId),
+                LineRaw = Str(data?["line"]),
                 Data = data ?? new JObject(),
                 Card = card,
                 Visited = _sessionVisitedChoices.Contains(cardId),
             };
         }
 
-        DialogueLine MakeLineData(JObject card, string cardId, string collectionId)
+        /// <param name="line">The text as already rendered (a choice, as it was offered), or null to render it now.</param>
+        DialogueLine MakeLineData(JObject card, string cardId, string collectionId, string line = null)
         {
             var entityRef = Str(card["entity_ref"]);
             var entity = GetEntity(entityRef);
@@ -1292,7 +1464,8 @@ namespace Tarinoi
                     ? Str(entity["label"])
                     : entityRef,
                 LineMode = string.IsNullOrEmpty(Str(card["line_mode"])) ? "inherit" : Str(card["line_mode"]),
-                Line = Str(data?["line"]),
+                Line = line ?? RenderLine(card, cardId),
+                LineRaw = Str(data?["line"]),
                 BaseRef = Str(card["base_ref"]),
                 TemplateRef = Str(card["template_ref"]),
                 Data = data ?? new JObject(),
@@ -1339,6 +1512,7 @@ namespace Tarinoi
 
         void FinishDialogue()
         {
+            FlushVisits();
             State = DialogueState.Idle;
 
             if (HistoryStore != null && !string.IsNullOrEmpty(_sessionStartCardId))

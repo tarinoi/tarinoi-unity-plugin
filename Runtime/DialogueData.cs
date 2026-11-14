@@ -39,7 +39,12 @@ namespace Tarinoi
         /// <summary>"pc", "npc", "inherit", or "system".</summary>
         public string LineMode { get; internal set; }
 
+        /// <summary>The line's text, with its <c>{{ … }}</c> values filled in.</summary>
         public string Line { get; internal set; }
+
+        /// <summary>The line's text as written, <c>{{ … }}</c> values unrendered.</summary>
+        public string LineRaw { get; internal set; }
+
         public string BaseRef { get; internal set; }
         public string TemplateRef { get; internal set; }
 
@@ -68,7 +73,12 @@ namespace Tarinoi
         public string CollectionId { get; internal set; }
         public string EntityRef { get; internal set; }
         public string LineMode { get; internal set; }
+
+        /// <summary>The line's text, with its <c>{{ … }}</c> values filled in when it was offered.</summary>
         public string Line { get; internal set; }
+
+        /// <summary>The line's text as written, <c>{{ … }}</c> values unrendered.</summary>
+        public string LineRaw { get; internal set; }
 
         public JObject Data { get; internal set; }
 

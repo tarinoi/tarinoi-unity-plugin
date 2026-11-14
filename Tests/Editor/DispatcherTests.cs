@@ -157,11 +157,11 @@ namespace Tarinoi.Tests
         }
 
         [Test]
-        public void AnUnparseableConditionPasses()
+        public void AnUnparseableConditionFailsClosed()
         {
-            LogAssert.Expect(LogType.Error, new Regex("ExpressionParser:"));
-            Assert.IsTrue(_dispatcher.EvalCondition("Fn.global.Broken("),
-                "a broken condition must not silently hide content");
+            // 0.2.0 passed it, which showed gated content to everyone.
+            LogAssert.Expect(LogType.Error, new Regex("can't parse"));
+            Assert.IsFalse(_dispatcher.EvalCondition("Fn.global.Broken("));
         }
 
         // -------------------------------------------------------------------
@@ -173,7 +173,7 @@ namespace Tarinoi.Tests
         {
             _dispatcher.EvalCondition("Fn.global.RecordArgs(42, \"text\")");
 
-            Assert.AreEqual(42L, _functions.LastArgs[0][0]);
+            Assert.AreEqual(42d, _functions.LastArgs[0][0], "every number is a double");
             Assert.AreEqual("text", _functions.LastArgs[0][1]);
         }
 
@@ -189,7 +189,7 @@ namespace Tarinoi.Tests
         [Test]
         public void NestedCallResultsArePassedAsArguments()
         {
-            _dispatcher.EvalCondition("Fn.global.Echo(Fn.global.ReturnString())");
+            _dispatcher.EvalCall("Fn.global.Echo(Fn.global.ReturnString())");
             Assert.AreEqual("pin_a", _functions.LastArgs[0][0]);
         }
 
@@ -203,7 +203,7 @@ namespace Tarinoi.Tests
             // The function decides whether to read or write, so it must receive the
             // reference rather than the value.
             _variables.Values["hp"] = 10L;
-            _dispatcher.EvalCondition("Fn.global.Echo(Var.global.hp)");
+            _dispatcher.EvalCall("Fn.global.Echo(Var.global.hp)");
 
             var reference = (VarRef)_functions.LastArgs[0][0];
             Assert.AreEqual("global", reference.Collection);
@@ -221,7 +221,7 @@ namespace Tarinoi.Tests
         [Test]
         public void FunctionsCanWriteThroughAReference()
         {
-            _dispatcher.EvalCondition("Fn.global.WriteVar(Var.global.flag)");
+            _dispatcher.EvalCall("Fn.global.WriteVar(Var.global.flag)");
             Assert.AreEqual(true, _variables.Values["flag"]);
         }
 
@@ -253,7 +253,7 @@ namespace Tarinoi.Tests
         public void EntityReferencesResolveThroughTheBinding()
         {
             _entities.Entities["narrator"] = "the-narrator";
-            _dispatcher.EvalCondition("Fn.global.Echo(Ent.cast.narrator)");
+            _dispatcher.EvalCall("Fn.global.Echo(Ent.character.cast.narrator)");
             Assert.AreEqual("the-narrator", _functions.LastArgs[0][0]);
         }
 
@@ -284,7 +284,7 @@ namespace Tarinoi.Tests
         [Test]
         public void AnUnknownListWarnsAndResolvesToNull()
         {
-            LogAssert.Expect(LogType.Warning, new Regex("no list 'global.nope'"));
+            LogAssert.Expect(LogType.Error, new Regex("no list 'Ls.global.nope'"));
             Assert.IsNull(_dispatcher.EvalValue("Ls.global.nope.key"));
         }
 
@@ -292,7 +292,7 @@ namespace Tarinoi.Tests
         public void AnUnknownListKeyWarnsAndResolvesToNull()
         {
             SetLists("global/moods", "{'key':'happy','option_value':'Cheerful'}");
-            LogAssert.Expect(LogType.Warning, new Regex("has no option 'furious'"));
+            LogAssert.Expect(LogType.Error, new Regex("has no option 'furious'"));
             Assert.IsNull(_dispatcher.EvalValue("Ls.global.moods.furious"));
         }
 
@@ -327,7 +327,7 @@ namespace Tarinoi.Tests
         [Test]
         public void AMissingFunctionLogsAndEvaluatesFalse()
         {
-            LogAssert.Expect(LogType.Error, new Regex("'global.NotThere' is not implemented"));
+            LogAssert.Expect(LogType.Error, new Regex("'Fn.global.NotThere' is not implemented"));
             Assert.IsFalse(_dispatcher.EvalCondition("Fn.global.NotThere()"));
         }
 
@@ -339,17 +339,17 @@ namespace Tarinoi.Tests
         }
 
         [Test]
-        public void AnUnboundEntityCollectionLogsAndResolvesToNull()
+        public void AnUnknownEntityLogsAndResolvesToNull()
         {
-            LogAssert.Expect(LogType.Error, new Regex("entity collection 'nope'"));
-            Assert.IsNull(_dispatcher.EvalValue("Ent.nope.thing"));
+            LogAssert.Expect(LogType.Error, new Regex("no entity Ent.character.nope.thing"));
+            Assert.IsNull(_dispatcher.EvalValue("Ent.character.nope.thing"));
         }
 
         [Test]
         public void AnExceptionInGameCodeIsContainedAndLogged()
         {
             LogAssert.Expect(LogType.Error, new Regex("game code blew up"));
-            Assert.IsFalse(_dispatcher.EvalCondition("Fn.global.Throws()"),
+            Assert.IsNull(_dispatcher.EvalCall("Fn.global.Throws()"),
                 "a throwing binding must not propagate out of the dialogue system");
         }
 
@@ -357,7 +357,7 @@ namespace Tarinoi.Tests
         public void AWrongArgumentCountIsReportedActionably()
         {
             LogAssert.Expect(LogType.Error, new Regex("takes 2 argument"));
-            _dispatcher.EvalCondition("Fn.global.RecordArgs(1)");
+            _dispatcher.EvalCall("Fn.global.RecordArgs(1)");
         }
 
         // -------------------------------------------------------------------
@@ -371,9 +371,10 @@ namespace Tarinoi.Tests
         }
 
         [Test]
-        public void EvalCallOnAnEmptyExpressionReturnsEmptyString()
+        public void EvalCallOnAnEmptyExpressionIsNullAndReported()
         {
-            Assert.AreEqual("", _dispatcher.EvalCall(""));
+            LogAssert.Expect(LogType.Error, new Regex("empty expression"));
+            Assert.IsNull(_dispatcher.EvalCall(""));
         }
 
         [Test]
@@ -402,8 +403,7 @@ namespace Tarinoi.Tests
         [Test]
         public void HasCallOnAMalformedExpressionIsFalse()
         {
-            LogAssert.Expect(LogType.Error, new Regex("ExpressionParser:"));
-            Assert.IsFalse(_dispatcher.HasCall("not a call"));
+            Assert.IsFalse(_dispatcher.HasCall("not a call"), "and quietly: it is a question, not an evaluation");
         }
 
         // -------------------------------------------------------------------
@@ -424,7 +424,7 @@ namespace Tarinoi.Tests
         [Test]
         public void AParseFailureIsReportedOnlyOnce()
         {
-            LogAssert.Expect(LogType.Error, new Regex("ExpressionParser:"));
+            LogAssert.Expect(LogType.Error, new Regex("can't parse"));
 
             _dispatcher.EvalCondition("Fn.global.Broken(");
             _dispatcher.EvalCondition("Fn.global.Broken(");

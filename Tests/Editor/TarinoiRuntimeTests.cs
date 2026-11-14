@@ -1211,5 +1211,177 @@ namespace Tarinoi.Tests
             Assert.AreEqual(9d, _h.Runtime.EvalExpression("Ls.global.thresholds.heroic"));
             Assert.AreEqual(3d, _h.Runtime.EvalExpression("Ls.global.thresholds.easy"));
         }
+
+        // =====================================================================
+        // Expressions in play: line values, side effects, context card, visits
+        // =====================================================================
+
+        class DictVariables : ITarinoiVariables
+        {
+            public readonly Dictionary<string, object> Values = new Dictionary<string, object>();
+            public object GetVariable(string name) => Values.TryGetValue(name, out var v) ? v : null;
+            public void SetVariable(string name, object value) => Values[name] = value;
+        }
+
+        class StateFunctions
+        {
+            public readonly List<string> Calls = new List<string>();
+            readonly TarinoiRuntime _runtime;
+
+            public StateFunctions(TarinoiRuntime runtime) => _runtime = runtime;
+
+            public void AddGold(object reference)
+            {
+                Calls.Add(nameof(AddGold));
+                var r = (VarRef)reference;
+                r.Value = ValueConvert.ToDouble(r.Value) + 10;
+            }
+
+            public double Effect() { Calls.Add(nameof(Effect)); return 1; }
+            public string Shout(object s) => s?.ToString().ToUpperInvariant();
+            public bool IsContext(object cardId) => _runtime.ContextCardId == (string)cardId;
+        }
+
+        (DictVariables Vars, StateFunctions Fns) BindState()
+        {
+            var vars = new DictVariables();
+            var fns = new StateFunctions(_h.Runtime);
+            _h.Runtime.Registry.BindVariables("v", vars);
+            _h.Runtime.Registry.BindFunctions("g", (object)fns);
+            _h.Runtime.Dispatcher.SetVariableTypes(new Dictionary<string, string>
+                { ["v.gold"] = "number", ["v.name"] = "string" });
+            _h.Runtime.Dispatcher.SetFunctionEffects(new Dictionary<string, string>
+            {
+                ["g.Shout"] = "pure", ["g.IsContext"] = "pure", ["g.Effect"] = "mutation", ["g.AddGold"] = "mutation",
+            });
+            return (vars, fns);
+        }
+
+        [Test]
+        public void ALineShowsItsValuesBeforeItsOwnFunctionsRun()
+        {
+            _h.Configure();
+            var state = BindState();
+            state.Vars.Values["gold"] = 5d;
+            _h.Store.Add("c1", CardBuilder.Line("You have {{ Var.v.gold }} gold.").Mode("npc")
+                .Data("give", "Fn.g.AddGold(Var.v.gold)").To("flow:end"));
+
+            _h.Start("c1");
+
+            Assert.AreEqual("You have 5 gold.", _h.LastLine.Line, "the state the player is reacting to");
+            Assert.AreEqual("You have {{ Var.v.gold }} gold.", _h.LastLine.LineRaw);
+            Assert.AreEqual(15d, state.Vars.Values["gold"], "the card's function still ran");
+        }
+
+        [Test]
+        public void CallsInALineAreValuesNeverSideEffects()
+        {
+            _h.Configure();
+            var state = BindState();
+            _h.Store.Add("c1", CardBuilder.Line("{{ Fn.g.Shout('hey') }} [{{ Fn.g.Effect() }}]").Mode("npc").To("flow:end"));
+
+            LogAssert.Expect(LogType.Error, new Regex("not declared pure"));
+            _h.Start("c1");
+
+            Assert.AreEqual("HEY []", _h.LastLine.Line);
+            CollectionAssert.IsEmpty(state.Fns.Calls, "a mutation is not called to show a line");
+        }
+
+        [Test]
+        public void ChoicesAreOfferedRenderedAndChosenAsOffered()
+        {
+            _h.Configure();
+            var state = BindState();
+            state.Vars.Values["gold"] = 5d;
+            _h.Store.Add("hub", CardBuilder.Blank().To("a", "b"));
+            _h.Store.Add("a", CardBuilder.Line("Pay {{ Var.v.gold }}").Mode("pc").Geo(0)
+                .Data("pay", "Fn.g.AddGold(Var.v.gold)").To("flow:end"));
+            _h.Store.Add("b", CardBuilder.Line("Leave").Mode("pc").Geo(1).To("flow:end"));
+
+            _h.Start("hub");
+            CollectionAssert.AreEqual(new[] { "Pay 5", "Leave" }, _h.Choices.Select(c => c.Line));
+            Assert.AreEqual("Pay {{ Var.v.gold }}", _h.Choices[0].LineRaw);
+
+            _h.Select(0);
+            Assert.AreEqual("Pay 5", _h.ChoicesMade[0].Line, "the line as the player saw it");
+            Assert.AreEqual(15d, state.Vars.Values["gold"]);
+        }
+
+        [Test]
+        public void ACandidateConditionSeesItselfAsTheContextCard()
+        {
+            _h.Configure();
+            BindState();
+            _h.Store.Add("hub", CardBuilder.Blank().To("a", "b", "c"));
+            _h.Store.Add("a", CardBuilder.Line("A").Mode("pc").Geo(0).Condition("Fn.g.IsContext('a')").To("flow:end"));
+            _h.Store.Add("b", CardBuilder.Line("B").Mode("pc").Geo(1).Condition("Fn.g.IsContext('hub')").To("flow:end"));
+            _h.Store.Add("c", CardBuilder.Line("C").Mode("pc").Geo(2).To("flow:end"));
+
+            _h.Start("hub");
+
+            CollectionAssert.AreEqual(new[] { "A", "C" }, _h.Choices.Select(c => c.Line),
+                "b's condition is evaluated as b, not as the hub");
+        }
+
+        [Test]
+        public void AConditionThatFailsToEvaluateFailsClosed()
+        {
+            _h.Configure();
+            BindState();
+            _h.Store.Add("hub", CardBuilder.Blank().To("a", "b", "c", "d"));
+            _h.Store.Add("a", CardBuilder.Line("Broken").Mode("pc").Geo(0).Condition("Var.v.gold >").To("flow:end"));
+            _h.Store.Add("b", CardBuilder.Line("Mistyped").Mode("pc").Geo(1).Condition("Var.v.name + 1 > 0").To("flow:end"));
+            _h.Store.Add("c", CardBuilder.Line("Fine").Mode("pc").Geo(2).To("flow:end"));
+            _h.Store.Add("d", CardBuilder.Line("Also fine").Mode("pc").Geo(3).To("flow:end"));
+
+            LogAssert.Expect(LogType.Error, new Regex("can't parse"));
+            LogAssert.Expect(LogType.Error, new Regex("same type"));
+            _h.Start("hub");
+
+            CollectionAssert.AreEqual(new[] { "Fine", "Also fine" }, _h.Choices.Select(c => c.Line),
+                "0.2.0 showed both broken lines");
+        }
+
+        [Test]
+        public void VisitsCountEachCardTheFlowLeavesAtTheEndOfTheStep()
+        {
+            _h.Configure();
+            _h.Store.Add("s", CardBuilder.Start().To("b"));
+            _h.Store.Add("b", CardBuilder.Blank().To("l1"));
+            _h.Store.Add("l1", CardBuilder.Line("One").Mode("npc").To("l2"));
+            _h.Store.Add("l2", CardBuilder.Line("Two").Mode("npc").To("flow:end"));
+
+            _h.Start("s");
+            CollectionAssert.AreEquivalent(new Dictionary<string, int> { ["s"] = 1, ["b"] = 1 }, _h.Runtime.VisitCounts,
+                "a line on display has not been left yet");
+            _h.Advance();
+            Assert.AreEqual(1, _h.Runtime.GetVisitCount("l1"));
+            Assert.AreEqual(0, _h.Runtime.GetVisitCount("l2"));
+            _h.Advance();
+            Assert.AreEqual(1, _h.Runtime.GetVisitCount("l2"));
+
+            _h.Start("s");
+            Assert.AreEqual(2, _h.Runtime.GetVisitCount("s"), "counts last across dialogues");
+        }
+
+        [Test]
+        public void VisitCountsDriveCardVisitedThroughTheCoreFunctions()
+        {
+            _h.Configure();
+            var core = new Tarinoi.Tests.Fixtures.TarinoiCoreFunctions { Visits = _h.Runtime };
+            _h.Runtime.Registry.BindFunctions("tarinoi", core);
+            _h.Runtime.Dispatcher.SetFunctionEffects(new Dictionary<string, string>
+                { ["tarinoi.CardVisited"] = "pure", ["tarinoi.CardVisitCount"] = "pure" });
+            _h.Store.Add("hub", CardBuilder.Blank().To("first", "again"));
+            _h.Store.Add("first", CardBuilder.Line("First time").Mode("npc").Geo(0)
+                .Condition("!Fn.tarinoi.CardVisited(Card.hub)").To("hub"));
+            _h.Store.Add("again", CardBuilder.Line("Visit {{ Fn.tarinoi.CardVisitCount(Card.hub) + 1 }}").Mode("npc").Geo(1)
+                .To("flow:end"));
+
+            _h.Start("hub");
+            Assert.AreEqual("First time", _h.LastLine.Line);
+            _h.Advance();
+            Assert.AreEqual("Visit 2", _h.LastLine.Line);
+        }
     }
 }

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace Tarinoi.Expressions
@@ -16,65 +17,55 @@ namespace Tarinoi.Expressions
     {
     }
 
-    public sealed class BoolLiteral : ExprNode
+    /// <summary>
+    /// A literal: a <c>bool</c>, a <c>double</c> (every Tarinoi number is floating
+    /// point), a <c>string</c>, or <c>null</c>.
+    /// </summary>
+    public sealed class Literal : ExprNode
     {
-        public readonly bool Value;
-        public BoolLiteral(bool value) => Value = value;
-        public override string ToString() => Value ? "true" : "false";
-    }
+        public readonly object Value;
 
-    public sealed class IntLiteral : ExprNode
-    {
-        public readonly long Value;
-        public IntLiteral(long value) => Value = value;
-        public override string ToString() => Value.ToString();
-    }
+        public Literal(object value) => Value = value;
 
-    public sealed class FloatLiteral : ExprNode
-    {
-        public readonly double Value;
-        public FloatLiteral(double value) => Value = value;
-        public override string ToString() => Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-    }
-
-    public sealed class StringLiteral : ExprNode
-    {
-        public readonly string Value;
-        public StringLiteral(string value) => Value = value;
-        public override string ToString() => $"\"{Value}\"";
-    }
-
-    public sealed class NotNode : ExprNode
-    {
-        public readonly ExprNode Operand;
-        public NotNode(ExprNode operand) => Operand = operand;
-        public override string ToString() => $"!{Operand}";
-    }
-
-    public sealed class AndNode : ExprNode
-    {
-        public readonly ExprNode Left;
-        public readonly ExprNode Right;
-        public AndNode(ExprNode left, ExprNode right)
+        public override string ToString()
         {
-            Left = left;
-            Right = right;
+            switch (Value)
+            {
+                case null: return "null";
+                case bool b: return b ? "true" : "false";
+                case double d: return d.ToString("R", CultureInfo.InvariantCulture);
+                default: return $"\"{Value}\"";
+            }
+        }
+    }
+
+    /// <summary>
+    /// A reference: <c>Var.group.name</c>, <c>Ls.group.list.key</c>,
+    /// <c>Ent.template.group.entity</c> and its fields, <c>Card.CurrentContextCard</c>
+    /// or <c>Card.&lt;document id&gt;</c>.
+    /// </summary>
+    public sealed class RefNode : ExprNode
+    {
+        /// <summary>The reference as written.</summary>
+        public readonly string Path;
+
+        /// <summary>
+        /// Its dot-separated segments. A card reference has two: <c>Card</c> and the
+        /// name or document id, which may itself contain characters other references
+        /// can't.
+        /// </summary>
+        public readonly IReadOnlyList<string> Segments;
+
+        public RefNode(string path, IReadOnlyList<string> segments)
+        {
+            Path = path;
+            Segments = segments;
         }
 
-        public override string ToString() => $"({Left} && {Right})";
-    }
+        /// <summary>The first segment: <c>Var</c>, <c>Ls</c>, <c>Ent</c> or <c>Card</c>.</summary>
+        public string Prefix => Segments[0];
 
-    public sealed class OrNode : ExprNode
-    {
-        public readonly ExprNode Left;
-        public readonly ExprNode Right;
-        public OrNode(ExprNode left, ExprNode right)
-        {
-            Left = left;
-            Right = right;
-        }
-
-        public override string ToString() => $"({Left} || {Right})";
+        public override string ToString() => Path;
     }
 
     /// <summary>A call to a game-provided function: <c>Fn.collection.Name(args)</c>.</summary>
@@ -91,64 +82,73 @@ namespace Tarinoi.Expressions
             Args = args;
         }
 
-        public override string ToString() =>
-            $"Fn.{Collection}.{Name}({string.Join(", ", Args.Select(a => a.ToString()))})";
-    }
-
-    public enum RefKind
-    {
-        /// <summary>A game variable: <c>Var.collection.name</c>.</summary>
-        Variable,
-
-        /// <summary>A game entity: <c>Ent.collection.name</c>.</summary>
-        Entity,
-
-        /// <summary>An authored list option: <c>Ls.collection.list.key</c>.</summary>
-        List,
-    }
-
-    /// <summary>A reference to game or authored data.</summary>
-    public sealed class RefNode : ExprNode
-    {
-        public readonly RefKind Kind;
-        public readonly string Collection;
-        public readonly string Name;
-
-        /// <summary>Only meaningful for <see cref="RefKind.List"/>.</summary>
-        public readonly string Key;
-
-        public RefNode(RefKind kind, string collection, string name, string key = "")
-        {
-            Kind = kind;
-            Collection = collection;
-            Name = name;
-            Key = key;
-        }
-
-        public string Prefix
-        {
-            get
-            {
-                switch (Kind)
-                {
-                    case RefKind.Variable: return "Var";
-                    case RefKind.Entity: return "Ent";
-                    default: return "Ls";
-                }
-            }
-        }
+        public string Path => $"Fn.{Collection}.{Name}";
 
         public override string ToString() =>
-            Kind == RefKind.List
-                ? $"Ls.{Collection}.{Name}.{Key}"
-                : $"{Prefix}.{Collection}.{Name}";
+            $"{Path}({string.Join(", ", Args.Select(a => a.ToString()))})";
     }
 
-    /// <summary>A reference to the card currently being processed: <c>Card.Name</c>.</summary>
-    public sealed class CardRefNode : ExprNode
+    /// <summary><c>!operand</c> or <c>-operand</c>.</summary>
+    public sealed class UnaryNode : ExprNode
     {
-        public readonly string Name;
-        public CardRefNode(string name) => Name = name;
-        public override string ToString() => $"Card.{Name}";
+        public readonly string Op;
+        public readonly ExprNode Operand;
+
+        public UnaryNode(string op, ExprNode operand)
+        {
+            Op = op;
+            Operand = operand;
+        }
+
+        public override string ToString() => $"{Op}{Operand}";
+    }
+
+    /// <summary>A binary operator, from <c>*</c> to <c>??</c>.</summary>
+    public sealed class BinaryNode : ExprNode
+    {
+        public readonly string Op;
+        public readonly ExprNode Left;
+        public readonly ExprNode Right;
+
+        public BinaryNode(string op, ExprNode left, ExprNode right)
+        {
+            Op = op;
+            Left = left;
+            Right = right;
+        }
+
+        public override string ToString() => $"({Left} {Op} {Right})";
+    }
+
+    /// <summary>A piece of a line: literal text, or a <c>{{ … }}</c> value.</summary>
+    public sealed class LineSegment
+    {
+        /// <summary>True for a <c>{{ … }}</c> value, false for literal text.</summary>
+        public readonly bool IsValue;
+
+        /// <summary>
+        /// For text, the text with <c>\{{</c> escapes resolved; for a value, the
+        /// interpolation as written, braces included.
+        /// </summary>
+        public readonly string Text;
+
+        /// <summary>The parsed value, or null when <see cref="Error"/> is set.</summary>
+        public readonly ExprNode Expression;
+
+        /// <summary>The syntax error in a value, or null.</summary>
+        public readonly string Error;
+
+        LineSegment(bool isValue, string text, ExprNode expression, string error)
+        {
+            IsValue = isValue;
+            Text = text;
+            Expression = expression;
+            Error = error;
+        }
+
+        public static LineSegment Literal(string text) => new LineSegment(false, text, null, null);
+
+        public static LineSegment Value(string source, ExprNode expression, string error) =>
+            new LineSegment(true, source, expression, error);
     }
 }

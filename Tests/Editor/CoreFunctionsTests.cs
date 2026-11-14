@@ -23,27 +23,51 @@ namespace Tarinoi.Tests
         const string FixturePath = "Packages/com.tarinoi.unity/Tests/Editor/Fixtures/TarinoiCoreFunctions.cs";
         const string FixtureNamespace = "Tarinoi.Tests.Fixtures";
 
-        /// <summary>The thirteen declarations, as codegen loads them from a synced project.</summary>
+        /// <summary>
+        /// The thirty declarations, as codegen loads them from a synced project: name,
+        /// arguments, returns. Mirrors <c>CORE_DECLARATIONS</c> in the Tarinoi app.
+        /// </summary>
+        static readonly (string Name, string[] Args, string Returns)[] CoreTable =
+        {
+            ("SetFlag", new[] { "flagRef" }, "void"),
+            ("ClearFlag", new[] { "flagRef" }, "void"),
+            ("ToggleFlag", new[] { "flagRef" }, "void"),
+            ("SetFlagTo", new[] { "flagRef", "value" }, "void"),
+            ("SetCounter", new[] { "counterRef", "value" }, "void"),
+            ("IncrementCounter", new[] { "counterRef", "delta" }, "void"),
+            ("SetText", new[] { "textRef", "value" }, "void"),
+            ("FlagIsSet", new[] { "flagRef" }, "boolean"),
+            ("NumberEquals", new[] { "a", "b" }, "boolean"),
+            ("NumberAtLeast", new[] { "a", "b" }, "boolean"),
+            ("NumberGreaterThan", new[] { "a", "b" }, "boolean"),
+            ("NumberAtMost", new[] { "a", "b" }, "boolean"),
+            ("NumberLessThan", new[] { "a", "b" }, "boolean"),
+            ("StringEquals", new[] { "a", "b" }, "boolean"),
+            ("Min", new[] { "a", "b" }, "number"),
+            ("Max", new[] { "a", "b" }, "number"),
+            ("Clamp", new[] { "n", "min", "max" }, "number"),
+            ("Abs", new[] { "n" }, "number"),
+            ("Round", new[] { "n" }, "number"),
+            ("RoundToPlaces", new[] { "n", "places" }, "number"),
+            ("Floor", new[] { "n" }, "number"),
+            ("Ceiling", new[] { "n" }, "number"),
+            ("Truncate", new[] { "n" }, "number"),
+            ("Random", new string[0], "number"),
+            ("RandomInteger", new[] { "min", "max" }, "number"),
+            ("Chance", new[] { "probability" }, "boolean"),
+            ("NumberToString", new[] { "n" }, "string"),
+            ("StringToNumber", new[] { "s" }, "number"),
+            ("CardVisited", new[] { "card" }, "boolean"),
+            ("CardVisitCount", new[] { "card" }, "number"),
+        };
+
         internal static List<FunctionDecl> CoreDecls()
         {
-            var decls = new List<FunctionDecl>();
-            foreach (var name in CoreFunctionsEmitter.Order)
+            var decls = CoreTable.Select(f => new FunctionDecl
             {
-                var predicate = name == "FlagIsSet" || name.StartsWith("Number") || name.StartsWith("String");
-                var args = name switch
-                {
-                    "SetCounter" => new List<string> { "counterRef", "value" },
-                    "IncrementCounter" => new List<string> { "counterRef", "delta" },
-                    "SetText" => new List<string> { "textRef", "value" },
-                    _ when predicate && name != "FlagIsSet" => new List<string> { "a", "b" },
-                    _ => new List<string> { "flagRef" },
-                };
-                decls.Add(new FunctionDecl
-                {
-                    Name = name, Args = args, Returns = predicate ? "boolean" : "void",
-                    Effect = predicate ? "pure" : "mutation",
-                });
-            }
+                Name = f.Name, Args = f.Args.ToList(), Returns = f.Returns,
+                Effect = f.Returns == "void" ? "mutation" : "pure",
+            });
 
             // Codegen hands them over sorted by identifier, not in author order.
             return decls.OrderBy(d => d.Name, StringComparer.Ordinal).ToList();
@@ -62,7 +86,8 @@ namespace Tarinoi.Tests
             if (expected != actual)
             {
                 // Make the fix a copy rather than a transcription.
-                var dump = Path.GetFullPath("Temp/TarinoiCoreFunctions.actual.cs");
+                // Not the project's Temp folder: Unity empties it when a batch run exits.
+                var dump = Path.Combine(Path.GetTempPath(), "TarinoiCoreFunctions.actual.cs");
                 File.WriteAllText(dump, actual);
                 Assert.Fail($"The emitter's output differs from the fixture. Actual output written to {dump}; "
                             + "copy it over the fixture if the change is intended.");
@@ -355,6 +380,128 @@ namespace Tarinoi.Tests
             Assert.IsTrue(functions.TryInvoke("FlagIsSet", new object[] { Ref("met") }, out var result));
             Assert.AreEqual(true, result);
             Assert.IsFalse(functions.TryInvoke("Nope", new object[0], out _));
+        }
+
+        // -- Core functions 0.2.0 ------------------------------------------------------------
+
+        sealed class FakeVisits : IVisitCounts
+        {
+            public readonly Dictionary<string, int> Counts = new Dictionary<string, int>();
+            public string ContextCardId { get; set; } = "";
+            public int GetVisitCount(string cardId) => Counts.TryGetValue(cardId, out var n) ? n : 0;
+        }
+
+        [Test]
+        public void SetFlagToAComputedValue()
+        {
+            _core.SetFlagTo(Ref("met"), true);
+            Assert.AreEqual(true, _vars.Values["met"]);
+            _core.SetFlagTo(Ref("met"), false);
+            Assert.AreEqual(false, _vars.Values["met"]);
+        }
+
+        [Test]
+        public void MinMaxClampAbs()
+        {
+            _vars.Values["hp"] = 12d;
+            Assert.AreEqual(10d, _core.Min(Ref("hp"), 10d));
+            Assert.AreEqual(15d, _core.Max(Ref("hp"), 15d));
+            Assert.AreEqual(10d, _core.Clamp(Ref("hp"), 0d, 10d));
+            Assert.AreEqual(0d, _core.Clamp(-3d, 0d, 10d));
+            Assert.AreEqual(2.5d, _core.Abs(-2.5d));
+        }
+
+        [Test]
+        public void RoundsHalvesAwayFromZeroWhateverTheBinaryRepresentation()
+        {
+            CollectionAssert.AreEqual(new[] { 3d, -3d, 1d, -1d, 2d, -3d },
+                new[] { 2.5, -2.5, 0.5, -0.5, 2.4, -2.6 }.Select(n => _core.Round(n)));
+            Assert.AreEqual(2.35d, _core.RoundToPlaces(2.345d, 2d));
+            Assert.AreEqual(1.01d, _core.RoundToPlaces(1.005d, 2d));
+            Assert.AreEqual(-1.01d, _core.RoundToPlaces(-1.005d, 2d));
+            Assert.AreEqual(7d, _core.RoundToPlaces(7d, 0d));
+            Assert.AreEqual("0", Dispatcher.FormatNumber(_core.Round(-0.4d)), "no negative zero");
+        }
+
+        [Test]
+        public void RoundToPlacesNeedsWholeNonNegativePlaces()
+        {
+            ExpectError("RoundToPlaces needs a whole number");
+            Assert.AreEqual(0d, _core.RoundToPlaces(1d, 1.5d));
+        }
+
+        [Test]
+        public void FloorCeilingTruncate()
+        {
+            CollectionAssert.AreEqual(new[] { -3d, -2d, -2d, 2d },
+                new[] { _core.Floor(-2.3d), _core.Ceiling(-2.7d), _core.Truncate(-2.7d), _core.Truncate(2.7d) });
+            Assert.AreEqual("0", Dispatcher.FormatNumber(_core.Truncate(-0.5d)), "no negative zero");
+        }
+
+        [Test]
+        public void ConvertsBetweenNumbersAndTextTheSameWayEverywhere()
+        {
+            Assert.AreEqual("4", _core.NumberToString(4d));
+            Assert.AreEqual("4.5", _core.NumberToString(4.5d));
+            Assert.AreEqual(4.5d, _core.StringToNumber(" 4.5 "));
+            Assert.AreEqual(-1000d, _core.StringToNumber("-1e3"));
+            Assert.AreEqual(0.5d, _core.StringToNumber(".5"));
+            foreach (var text in new[] { "abc", "4,5", "1.2.3", "0x10", "Infinity" })
+            {
+                ExpectError("not a number");
+                Assert.AreEqual(0d, _core.StringToNumber(text), text);
+            }
+        }
+
+        [Test]
+        public void RandomIntegerIsInclusiveAndWhole()
+        {
+            var seen = new HashSet<double>();
+            for (var i = 0; i < 300; i++)
+            {
+                var roll = _core.RandomInteger(1d, 6d);
+                Assert.IsTrue(roll >= 1 && roll <= 6 && roll == Math.Floor(roll), $"roll {roll}");
+                seen.Add(roll);
+            }
+
+            Assert.AreEqual(6, seen.Count, "every face comes up");
+            for (var i = 0; i < 50; i++)
+            {
+                var r = _core.RandomInteger(3.5d, 1.5d);
+                Assert.IsTrue(r == 2 || r == 3, "bounds in either order, rounded inwards: " + r);
+            }
+
+            ExpectError("no whole number lies between");
+            Assert.AreEqual(0d, _core.RandomInteger(1.2d, 1.8d));
+        }
+
+        [Test]
+        public void RandomAndChance()
+        {
+            for (var i = 0; i < 100; i++)
+            {
+                var r = _core.Random();
+                Assert.IsTrue(r >= 0 && r < 1);
+            }
+
+            Assert.IsFalse(_core.Chance(0d));
+            Assert.IsTrue(_core.Chance(1d));
+        }
+
+        [Test]
+        public void CountsVisitsToACardByIdOrToTheCallingCard()
+        {
+            var visits = new FakeVisits { ContextCardId = "ctx" };
+            visits.Counts["DwlD3-K_Oe"] = 1;
+            visits.Counts["ctx"] = 2;
+            _core.Visits = visits;
+
+            Assert.AreEqual(2d, _core.CardVisitCount(new Newtonsoft.Json.Linq.JObject()),
+                "Card.CurrentContextCard arrives as the card");
+            Assert.IsTrue(_core.CardVisited("DwlD3-K_Oe"));
+            Assert.IsFalse(_core.CardVisited("never"));
+            ExpectError("not a card");
+            Assert.AreEqual(0d, _core.CardVisitCount(Ref("hp")));
         }
     }
 

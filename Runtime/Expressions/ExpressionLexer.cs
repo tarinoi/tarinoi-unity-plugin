@@ -1,40 +1,39 @@
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 
 namespace Tarinoi.Expressions
 {
     enum TokenKind
     {
-        Identifier,
-        Int,
-        Float,
+        Path,
+        Number,
         String,
         Operator,
+        Not,
+        LParen,
+        RParen,
+        Comma,
     }
 
     readonly struct Token
     {
         public readonly TokenKind Kind;
         public readonly string Text;
-        public readonly long IntValue;
-        public readonly double FloatValue;
+        public readonly double Number;
+        public readonly string StringValue;
+        public readonly int From;
+        public readonly int To;
 
-        Token(TokenKind kind, string text, long intValue = 0, double floatValue = 0)
+        public Token(TokenKind kind, string text, int from, int to, double number = 0, string stringValue = null)
         {
             Kind = kind;
             Text = text;
-            IntValue = intValue;
-            FloatValue = floatValue;
+            From = from;
+            To = to;
+            Number = number;
+            StringValue = stringValue;
         }
-
-        public static Token Identifier(string text) => new Token(TokenKind.Identifier, text);
-        public static Token Operator(string text) => new Token(TokenKind.Operator, text);
-        public static Token String(string text) => new Token(TokenKind.String, text);
-        public static Token Int(long value) => new Token(TokenKind.Int, value.ToString(), value);
-        public static Token Float(double value) =>
-            new Token(TokenKind.Float, value.ToString(CultureInfo.InvariantCulture), 0, value);
-
-        public bool IsOperator(string op) => Kind == TokenKind.Operator && Text == op;
 
         public override string ToString() => Text;
     }
@@ -43,131 +42,175 @@ namespace Tarinoi.Expressions
     /// Turns an expression string into tokens.
     /// </summary>
     /// <remarks>
-    /// The grammar is small and fixed: the operators <c>&amp;&amp; || ! ( ) , .</c>,
-    /// double-quoted strings, unsigned numbers, and identifiers.
-    /// <para>
-    /// Numbers are deliberately unsigned — there is no negative literal. Authors express
-    /// signed values through variable references instead, which is why <c>-</c> is not an
-    /// operator here.
-    /// </para>
+    /// The tokens of "Writing your own integration" §5.1: references (dotted paths, and
+    /// <c>Card.&lt;document id&gt;</c>, whose id may contain <c>-</c>), unsigned numbers,
+    /// strings in either quote with <c>\</c> escapes, the binary operators, <c>!</c>,
+    /// parentheses and commas. A <c>-</c> before a number is joined to it by the parser,
+    /// not here, so <c>a -1</c> still reads as a subtraction.
     /// </remarks>
     static class ExpressionLexer
     {
-        /// <summary>
-        /// Tokenizes an expression. Returns false and logs on an unexpected character;
-        /// callers treat that as a parse failure.
-        /// </summary>
-        public static bool TryTokenize(string expr, out List<Token> tokens)
+        /// <summary>Operator tokens, longest first so <c>&lt;=</c> is never read as <c>&lt;</c>.</summary>
+        static readonly string[] Operators =
+            { "??", "||", "&&", "==", "!=", "<=", ">=", "<", ">", "+", "-", "*", "/", "%" };
+
+        /// <summary>Tokenizes an expression; returns the first error, or null.</summary>
+        public static string Tokenize(string expr, out List<Token> tokens)
         {
             tokens = new List<Token>();
             var i = 0;
-
             while (i < expr.Length)
             {
                 var c = expr[i];
-
-                if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+                if (char.IsWhiteSpace(c))
                 {
                     i++;
                     continue;
                 }
 
-                if (i + 1 < expr.Length)
+                if (c == '(' || c == ')' || c == ',')
                 {
-                    var two = expr.Substring(i, 2);
-                    if (two == "&&" || two == "||")
-                    {
-                        tokens.Add(Token.Operator(two));
-                        i += 2;
-                        continue;
-                    }
-                }
-
-                if (c == '!' || c == '(' || c == ')' || c == ',' || c == '.')
-                {
-                    tokens.Add(Token.Operator(c.ToString()));
+                    var kind = c == '(' ? TokenKind.LParen : c == ')' ? TokenKind.RParen : TokenKind.Comma;
+                    tokens.Add(new Token(kind, c.ToString(), i, i + 1));
                     i++;
                     continue;
                 }
 
-                if (c == '"')
+                var op = OperatorAt(expr, i);
+                if (op != null)
                 {
-                    // No escape handling: authored strings are plain text, and adding
-                    // escapes here would diverge from what the Tarinoi editor produces.
-                    var end = i + 1;
-                    while (end < expr.Length && expr[end] != '"')
-                    {
-                        end++;
-                    }
-
-                    if (end >= expr.Length)
-                    {
-                        TarinoiLog.Error($"ExpressionParser: unterminated string in: {expr}");
-                        return false;
-                    }
-
-                    tokens.Add(Token.String(expr.Substring(i + 1, end - i - 1)));
-                    i = end + 1;
+                    tokens.Add(new Token(TokenKind.Operator, op, i, i + op.Length));
+                    i += op.Length;
                     continue;
                 }
 
-                if (c >= '0' && c <= '9')
+                if (c == '!')
+                {
+                    tokens.Add(new Token(TokenKind.Not, "!", i, i + 1));
+                    i++;
+                    continue;
+                }
+
+                if (c == '"' || c == '\'')
+                {
+                    var end = ReadString(expr, i, out var value, out var terminated);
+                    if (!terminated)
+                    {
+                        return "unterminated string";
+                    }
+
+                    tokens.Add(new Token(TokenKind.String, expr.Substring(i, end - i), i, end, 0, value));
+                    i = end;
+                    continue;
+                }
+
+                if (IsDigit(c))
                 {
                     var end = i;
-                    while (end < expr.Length && expr[end] >= '0' && expr[end] <= '9')
+                    while (end < expr.Length && IsDigit(expr[end]))
                     {
                         end++;
                     }
 
-                    // A '.' only starts a fraction when a digit follows it; otherwise it
-                    // is the member-access operator, as in "Ls.col.list.2".
-                    if (end + 1 < expr.Length && expr[end] == '.'
-                                              && expr[end + 1] >= '0' && expr[end + 1] <= '9')
+                    if (end + 1 < expr.Length && expr[end] == '.' && IsDigit(expr[end + 1]))
                     {
                         end++;
-                        while (end < expr.Length && expr[end] >= '0' && expr[end] <= '9')
+                        while (end < expr.Length && IsDigit(expr[end]))
                         {
                             end++;
                         }
-
-                        tokens.Add(Token.Float(double.Parse(
-                            expr.Substring(i, end - i), CultureInfo.InvariantCulture)));
-                    }
-                    else
-                    {
-                        tokens.Add(Token.Int(long.Parse(
-                            expr.Substring(i, end - i), CultureInfo.InvariantCulture)));
                     }
 
+                    var text = expr.Substring(i, end - i);
+                    tokens.Add(new Token(TokenKind.Number, text, i, end,
+                        double.Parse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture)));
                     i = end;
                     continue;
                 }
 
-                if (IsIdentifierStart(c))
+                if (string.CompareOrdinal(expr, i, "Card.", 0, 5) == 0)
                 {
-                    var end = i;
-                    while (end < expr.Length && IsIdentifierPart(expr[end]))
+                    // A card is named by its document id, which may contain "-".
+                    var end = i + 5;
+                    while (end < expr.Length && (IsWord(expr[end]) || expr[end] == '-'))
                     {
                         end++;
                     }
 
-                    tokens.Add(Token.Identifier(expr.Substring(i, end - i)));
+                    tokens.Add(new Token(TokenKind.Path, expr.Substring(i, end - i), i, end));
                     i = end;
                     continue;
                 }
 
-                TarinoiLog.Error(
-                    $"ExpressionParser: unexpected character '{c}' at position {i} in: {expr}");
-                return false;
+                if (IsWordStart(c))
+                {
+                    var end = i;
+                    while (end < expr.Length && (IsWord(expr[end]) || expr[end] == '.'))
+                    {
+                        end++;
+                    }
+
+                    tokens.Add(new Token(TokenKind.Path, expr.Substring(i, end - i), i, end));
+                    i = end;
+                    continue;
+                }
+
+                return $"unexpected character '{c}'";
             }
 
-            return true;
+            return null;
         }
 
-        static bool IsIdentifierStart(char c) =>
-            c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        static string OperatorAt(string expr, int i)
+        {
+            foreach (var op in Operators)
+            {
+                if (string.CompareOrdinal(expr, i, op, 0, op.Length) == 0 && i + op.Length <= expr.Length)
+                {
+                    return op;
+                }
+            }
 
-        static bool IsIdentifierPart(char c) =>
-            IsIdentifierStart(c) || (c >= '0' && c <= '9');
+            return null;
+        }
+
+        static int ReadString(string expr, int from, out string value, out bool terminated)
+        {
+            var quote = expr[from];
+            var sb = new StringBuilder();
+            var j = from + 1;
+            while (j < expr.Length)
+            {
+                var c = expr[j];
+                if (c == quote)
+                {
+                    value = sb.ToString();
+                    terminated = true;
+                    return j + 1;
+                }
+
+                if (c == '\\' && j + 1 < expr.Length)
+                {
+                    var next = expr[j + 1];
+                    sb.Append(next == 'n' ? '\n' : next == 't' ? '\t' : next);
+                    j += 2;
+                    continue;
+                }
+
+                sb.Append(c);
+                j++;
+            }
+
+            value = sb.ToString();
+            terminated = false;
+            return expr.Length;
+        }
+
+        static bool IsDigit(char c) => c >= '0' && c <= '9';
+
+        static bool IsWordStart(char c) =>
+            c == '_' || c == '$' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+
+        static bool IsWord(char c) => IsWordStart(c) || IsDigit(c);
     }
 }

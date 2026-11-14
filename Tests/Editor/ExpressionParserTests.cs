@@ -1,302 +1,226 @@
-using System.Text.RegularExpressions;
+using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using Tarinoi.Expressions;
-using UnityEngine;
-using UnityEngine.TestTools;
 
 namespace Tarinoi.Tests
 {
+    /// <summary>
+    /// The expression grammar ("Writing your own integration" §5.1) and the line
+    /// segmentation of §5.6. Trees are compared through <see cref="ExprNode.ToString"/>,
+    /// which parenthesises every binary operator, so precedence shows in the text.
+    /// </summary>
     public class ExpressionParserTests
     {
-        static readonly Regex ParseError = new Regex("ExpressionParser:");
-
-        // -------------------------------------------------------------------
-        // Empty and trivial
-        // -------------------------------------------------------------------
-
-        [TestCase("")]
-        [TestCase("   ")]
-        [TestCase("\t\n")]
-        [TestCase(null)]
-        public void EmptyConditionsParseToNothing(string expr)
+        static ExprNode Ast(string expr)
         {
-            Assert.IsNull(ExpressionParser.ParseCondition(expr),
-                "an absent condition is represented as null, which callers treat as passing");
+            var parsed = ExpressionParser.Parse(expr);
+            Assert.IsTrue(parsed.Ok, $"'{expr}' should parse: {parsed.Error}");
+            return parsed.Ast;
+        }
+
+        static string Tree(string expr) => Ast(expr).ToString();
+
+        static string Error(string expr)
+        {
+            var parsed = ExpressionParser.Parse(expr);
+            Assert.IsFalse(parsed.Ok, $"'{expr}' should not parse");
+            return parsed.Error;
+        }
+
+        // -- Literals ------------------------------------------------------------------------
+
+        [Test]
+        public void EmptyIsAnError()
+        {
+            Assert.AreEqual("empty expression", Error(""));
+            Assert.AreEqual("empty expression", Error("   "));
         }
 
         [Test]
-        public void BooleanLiterals()
+        public void Keywords()
         {
-            Assert.IsTrue(((BoolLiteral)ExpressionParser.ParseCondition("true")).Value);
-            Assert.IsFalse(((BoolLiteral)ExpressionParser.ParseCondition("false")).Value);
-        }
-
-        // -------------------------------------------------------------------
-        // Operators and precedence
-        // -------------------------------------------------------------------
-
-        [Test]
-        public void Negation()
-        {
-            var node = (NotNode)ExpressionParser.ParseCondition("!true");
-            Assert.IsInstanceOf<BoolLiteral>(node.Operand);
+            Assert.AreEqual(true, ((Literal)Ast("true")).Value);
+            Assert.AreEqual(false, ((Literal)Ast("false")).Value);
+            Assert.IsNull(((Literal)Ast("null")).Value);
         }
 
         [Test]
-        public void DoubleNegation()
+        public void NumbersAreDoubles()
         {
-            var node = (NotNode)ExpressionParser.ParseCondition("!!false");
-            Assert.IsInstanceOf<NotNode>(node.Operand);
+            Assert.AreEqual(3d, ((Literal)Ast("3")).Value);
+            Assert.AreEqual(1.5d, ((Literal)Ast("1.5")).Value);
         }
 
         [Test]
-        public void Conjunction()
+        public void MinusBeforeANumberIsPartOfIt()
         {
-            Assert.IsInstanceOf<AndNode>(ExpressionParser.ParseCondition("true && false"));
+            Assert.AreEqual(-1d, ((Literal)Ast("-1")).Value);
+            Assert.IsInstanceOf<UnaryNode>(Ast("- 1"), "with a space it is a negation");
         }
 
         [Test]
-        public void Disjunction()
+        public void StringsInEitherQuoteWithEscapes()
         {
-            Assert.IsInstanceOf<OrNode>(ExpressionParser.ParseCondition("true || false"));
+            Assert.AreEqual("hello", ((Literal)Ast("\"hello\"")).Value);
+            Assert.AreEqual("hello", ((Literal)Ast("'hello'")).Value);
+            Assert.AreEqual("it's", ((Literal)Ast("'it\\'s'")).Value);
+            Assert.AreEqual("a\nb", ((Literal)Ast("\"a\\nb\"")).Value);
+            Assert.AreEqual("a || b, c", ((Literal)Ast("'a || b, c'")).Value);
         }
 
         [Test]
-        public void AndBindsTighterThanOr()
+        public void UnterminatedStringIsAnError() => Assert.AreEqual("unterminated string", Error("'abc"));
+
+        // -- References and calls ------------------------------------------------------------
+
+        [Test]
+        public void ReferencesOfAnyLength()
         {
-            // a || (b && c)
-            var root = (OrNode)ExpressionParser.ParseCondition("true || false && true");
-            Assert.IsInstanceOf<BoolLiteral>(root.Left);
-            Assert.IsInstanceOf<AndNode>(root.Right);
+            var r = (RefNode)Ast("Ent.character.npcs.ferryman.payload.data.stats.strong.score");
+            Assert.AreEqual("Ent", r.Prefix);
+            Assert.AreEqual(9, r.Segments.Count);
+            Assert.AreEqual("Ls.global.tiers.top", Tree("Ls.global.tiers.top"));
         }
 
         [Test]
-        public void ParenthesesOverridePrecedence()
+        public void CardReferenceKeepsDashesInTheId()
         {
-            // (a || b) && c
-            var root = (AndNode)ExpressionParser.ParseCondition("(true || false) && true");
-            Assert.IsInstanceOf<OrNode>(root.Left);
-            Assert.IsInstanceOf<BoolLiteral>(root.Right);
+            var r = (RefNode)Ast("Card.DwlD3-K_OeTgSg7UZ8X4I");
+            CollectionAssert.AreEqual(new[] { "Card", "DwlD3-K_OeTgSg7UZ8X4I" }, r.Segments);
         }
 
         [Test]
-        public void NotBindsTighterThanAnd()
+        public void IncompleteReferencesAreErrors()
         {
-            var root = (AndNode)ExpressionParser.ParseCondition("!true && false");
-            Assert.IsInstanceOf<NotNode>(root.Left);
+            StringAssert.Contains("incomplete reference", Error("Var.p."));
+            StringAssert.Contains("incomplete reference", Error("Ent.boss.$name.x"));
         }
 
         [Test]
-        public void OperatorsAreLeftAssociative()
+        public void CallArgumentsAreExpressions()
         {
-            var root = (AndNode)ExpressionParser.ParseCondition("true && false && true");
-            Assert.IsInstanceOf<AndNode>(root.Left);
-            Assert.IsInstanceOf<BoolLiteral>(root.Right);
-        }
-
-        // -------------------------------------------------------------------
-        // References and calls
-        // -------------------------------------------------------------------
-
-        [Test]
-        public void FunctionCallWithNoArguments()
-        {
-            var call = (CallNode)ExpressionParser.ParseCondition("Fn.global.IsReady()");
-            Assert.AreEqual("global", call.Collection);
-            Assert.AreEqual("IsReady", call.Name);
-            Assert.IsEmpty(call.Args);
+            var call = (CallNode)Ast("Fn.a.f(Var.c.d + 1, 'x', Fn.a.g(true))");
+            Assert.AreEqual("a", call.Collection);
+            Assert.AreEqual("f", call.Name);
+            Assert.AreEqual(3, call.Args.Count);
+            Assert.AreEqual("(Var.c.d + 1)", call.Args[0].ToString());
+            Assert.IsInstanceOf<CallNode>(call.Args[2]);
         }
 
         [Test]
-        public void FunctionCallWithArgumentsOfEveryLiteralType()
-        {
-            var call = (CallNode)ExpressionParser.ParseCondition(
-                "Fn.global.Check(true, 42, 3.5, \"hello\")");
+        public void OnlyFnReferencesCanBeCalled() => StringAssert.Contains("not a function", Error("Var.a.b()"));
 
-            Assert.AreEqual(4, call.Args.Count);
-            Assert.IsTrue(((BoolLiteral)call.Args[0]).Value);
-            Assert.AreEqual(42L, ((IntLiteral)call.Args[1]).Value);
-            Assert.AreEqual(3.5, ((FloatLiteral)call.Args[2]).Value, 1e-9);
-            Assert.AreEqual("hello", ((StringLiteral)call.Args[3]).Value);
+        [Test]
+        public void UnclosedCallIsAnError()
+        {
+            StringAssert.Contains("unclosed call", Error("Fn.a.f(1"));
+            StringAssert.Contains("unexpected", Error("Fn.a.f(1 2)"));
         }
 
         [Test]
-        public void VariableReference()
+        public void IsCall()
         {
-            var node = (RefNode)ExpressionParser.ParseCondition("Var.player.health");
-            Assert.AreEqual(RefKind.Variable, node.Kind);
-            Assert.AreEqual("player", node.Collection);
-            Assert.AreEqual("health", node.Name);
+            Assert.IsTrue(ExpressionParser.IsCall(Ast("Fn.a.f(1)")));
+            Assert.IsFalse(ExpressionParser.IsCall(Ast("Fn.a.f(1) && true")));
+            Assert.IsFalse(ExpressionParser.IsCall(Ast("Var.a.b")));
+        }
+
+        // -- Operators and precedence --------------------------------------------------------
+
+        [Test]
+        public void Precedence()
+        {
+            Assert.AreEqual("(1 + (2 * 3))", Tree("1 + 2 * 3"));
+            Assert.AreEqual("((1 - 2) - 3)", Tree("1 - 2 - 3"));
+            Assert.AreEqual("((a.b ?? c.d) || e.f)", Tree("a.b ?? c.d || e.f"));
+            Assert.AreEqual("(true || (false && true))", Tree("true || false && true"));
+            Assert.AreEqual("((((Var.g.t + 2) >= 4) == true) && x.y)", Tree("Var.g.t + 2 >= 4 == true && x.y"));
         }
 
         [Test]
-        public void EntityReference()
+        public void TwoCharacterOperatorsAreReadWhole()
         {
-            var node = (RefNode)ExpressionParser.ParseCondition("Ent.cast.narrator");
-            Assert.AreEqual(RefKind.Entity, node.Kind);
-            Assert.AreEqual("narrator", node.Name);
+            Assert.AreEqual("<=", ((BinaryNode)Ast("1 <= 2")).Op);
+            Assert.AreEqual("!=", ((BinaryNode)Ast("1 != 2")).Op);
         }
 
         [Test]
-        public void ListReferenceCarriesItsKey()
+        public void UnaryBindsTighterThanAnyBinaryOperator()
         {
-            var node = (RefNode)ExpressionParser.ParseCondition("Ls.global.moods.happy");
-            Assert.AreEqual(RefKind.List, node.Kind);
-            Assert.AreEqual("global", node.Collection);
-            Assert.AreEqual("moods", node.Name);
-            Assert.AreEqual("happy", node.Key);
+            Assert.AreEqual("(!a.b && c.d)", Tree("!a.b && c.d"));
+            Assert.AreEqual("(-Var.g.t - -1)", Tree("-Var.g.t - -1"));
+            Assert.AreEqual("!!true", Tree("!!true"));
         }
 
         [Test]
-        public void CardReference()
+        public void ParenthesesGroup()
         {
-            var node = (CardRefNode)ExpressionParser.ParseCondition("Card.CurrentContextCard");
-            Assert.AreEqual("CurrentContextCard", node.Name);
+            Assert.AreEqual("((true || false) && true)", Tree("(true || false) && true"));
+            Assert.AreEqual("(a.b && !(c.d || e.f))", Tree("a.b && !(c.d || e.f)"));
         }
 
         [Test]
-        public void ReferencesCanBeArguments()
-        {
-            var call = (CallNode)ExpressionParser.ParseCondition(
-                "Fn.global.Check(Var.player.hp, Ent.cast.npc, Ls.global.moods.sad)");
+        public void SpacingDoesNotMatter() =>
+            Assert.AreEqual(Tree(" Fn.a.f( 1 , 2 )  &&  ! x.y "), Tree("Fn.a.f(1,2)&&!x.y"));
 
-            Assert.AreEqual(RefKind.Variable, ((RefNode)call.Args[0]).Kind);
-            Assert.AreEqual(RefKind.Entity, ((RefNode)call.Args[1]).Kind);
-            Assert.AreEqual(RefKind.List, ((RefNode)call.Args[2]).Kind);
+        [Test]
+        public void SyntaxErrors()
+        {
+            StringAssert.Contains("unexpected", Error("true true"));
+            StringAssert.Contains("unclosed '('", Error("(true"));
+            StringAssert.Contains("expected a value", Error("1 +"));
+            StringAssert.Contains("unexpected character", Error("a.b # c"));
+        }
+
+        // -- Lines (§5.6) --------------------------------------------------------------------
+
+        static List<LineSegment> Line(string text) => ExpressionParser.ParseLine(text).ToList();
+
+        [Test]
+        public void ALineWithoutBracesIsOneTextSegment()
+        {
+            var segs = Line("Hello.");
+            Assert.AreEqual(1, segs.Count);
+            Assert.IsFalse(segs[0].IsValue);
+            Assert.IsFalse(ExpressionParser.HasInterpolation("Hello."));
         }
 
         [Test]
-        public void CallsCanNest()
+        public void ALineSplitsIntoTextAndValues()
         {
-            var outer = (CallNode)ExpressionParser.ParseCondition(
-                "Fn.global.Outer(Fn.global.Inner(1))");
-
-            var inner = (CallNode)outer.Args[0];
-            Assert.AreEqual("Inner", inner.Name);
-            Assert.AreEqual(1L, ((IntLiteral)inner.Args[0]).Value);
+            var segs = Line("Hi {{ Var.p.name }}!");
+            Assert.AreEqual(3, segs.Count);
+            Assert.AreEqual("Hi ", segs[0].Text);
+            Assert.AreEqual("{{ Var.p.name }}", segs[1].Text);
+            Assert.AreEqual("Var.p.name", segs[1].Expression.ToString());
+            Assert.AreEqual("!", segs[2].Text);
         }
 
         [Test]
-        public void CallsCombineWithOperators()
+        public void EscapedBracesAreText()
         {
-            var root = (AndNode)ExpressionParser.ParseCondition(
-                "Fn.global.A() && !Fn.global.B()");
-
-            Assert.IsInstanceOf<CallNode>(root.Left);
-            Assert.IsInstanceOf<NotNode>(root.Right);
+            var segs = Line("\\{{ not a value }}");
+            Assert.AreEqual(1, segs.Count);
+            Assert.AreEqual("{{ not a value }}", segs[0].Text);
+            Assert.IsFalse(ExpressionParser.HasInterpolation("\\{{ x }}"));
         }
 
         [Test]
-        public void WhitespaceIsInsignificant()
+        public void TheFirstClosingBracesCloseEvenInsideAString()
         {
-            var tight = ExpressionParser.ParseCondition("Fn.global.Check(1,2)").ToString();
-            var loose = ExpressionParser.ParseCondition("  Fn . global . Check ( 1 , 2 )  ").ToString();
-            Assert.AreEqual(tight, loose);
+            var segs = Line("{{ 'a}}b' }}");
+            Assert.AreEqual("{{ 'a}}", segs[0].Text);
+            Assert.AreEqual("unterminated string", segs[0].Error);
         }
 
         [Test]
-        public void IdentifiersMayContainUnderscoresAndDigits()
+        public void AnUnclosedInterpolationIsAnError()
         {
-            var node = (RefNode)ExpressionParser.ParseCondition("Var.my_col2.some_var_3");
-            Assert.AreEqual("my_col2", node.Collection);
-            Assert.AreEqual("some_var_3", node.Name);
-        }
-
-        [Test]
-        public void AListKeyMayBeNumeric()
-        {
-            // The '.' before a digit is member access here, not a decimal point.
-            var node = (RefNode)ExpressionParser.ParseCondition("Ls.global.moods.happy");
-            Assert.AreEqual("happy", node.Key);
-        }
-
-        [Test]
-        public void FloatsAreDistinguishedFromMemberAccess()
-        {
-            var call = (CallNode)ExpressionParser.ParseCondition("Fn.g.F(1.5)");
-            Assert.IsInstanceOf<FloatLiteral>(call.Args[0]);
-
-            var intCall = (CallNode)ExpressionParser.ParseCondition("Fn.g.F(1)");
-            Assert.IsInstanceOf<IntLiteral>(intCall.Args[0]);
-        }
-
-        [Test]
-        public void BareIntLiteralParsesAsTopLevelExpression()
-        {
-            // A skill-check threshold authored as a plain number (e.g. "10") is a
-            // top-level expression, not a call argument. Regression test for a bug
-            // where this silently parsed to null and every check passed against 0.
-            var node = (IntLiteral)ExpressionParser.ParseCondition("10");
-            Assert.AreEqual(10L, node.Value);
-        }
-
-        [Test]
-        public void BareFloatLiteralParsesAsTopLevelExpression()
-        {
-            var node = (FloatLiteral)ExpressionParser.ParseCondition("3.5");
-            Assert.AreEqual(3.5, node.Value, 1e-9);
-        }
-
-        [Test]
-        public void BareStringLiteralParsesAsTopLevelExpression()
-        {
-            var node = (StringLiteral)ExpressionParser.ParseCondition("\"hello\"");
-            Assert.AreEqual("hello", node.Value);
-        }
-
-        // -------------------------------------------------------------------
-        // Failures
-        // -------------------------------------------------------------------
-
-        [TestCase("Fn.global.Check(", "unclosed argument list")]
-        [TestCase("true &&", "dangling operator")]
-        [TestCase("Bogus.thing.here", "unknown prefix")]
-        [TestCase("Fn.global.Check() extra", "trailing tokens")]
-        [TestCase("@invalid", "illegal character")]
-        [TestCase("\"unterminated", "unterminated string")]
-        [TestCase("()", "empty parentheses")]
-        public void MalformedExpressionsAreLoggedAndReturnNull(string expr, string why)
-        {
-            LogAssert.Expect(LogType.Error, ParseError);
-            Assert.IsNull(ExpressionParser.ParseCondition(expr), why);
-            LogAssert.NoUnexpectedReceived();
-        }
-
-        [Test]
-        public void OnlyTheFirstErrorIsReported()
-        {
-            // Cascading messages from a derailed cursor hide the real cause.
-            LogAssert.Expect(LogType.Error, ParseError);
-            Assert.IsNull(ExpressionParser.ParseCondition("Fn.a.B(,,,"));
-            LogAssert.NoUnexpectedReceived();
-        }
-
-        // -------------------------------------------------------------------
-        // ParseCall
-        // -------------------------------------------------------------------
-
-        [Test]
-        public void ParseCallAcceptsACall()
-        {
-            var call = ExpressionParser.ParseCall("Fn.global.PickPin(Var.player.mood)");
-            Assert.AreEqual("PickPin", call.Name);
-            Assert.AreEqual(1, call.Args.Count);
-        }
-
-        [TestCase("")]
-        [TestCase("   ")]
-        [TestCase(null)]
-        public void ParseCallRejectsEmptyInput(string expr)
-        {
-            Assert.IsNull(ExpressionParser.ParseCall(expr));
-        }
-
-        [Test]
-        public void ParseCallRejectsANonCall()
-        {
-            LogAssert.Expect(LogType.Error, ParseError);
-            Assert.IsNull(ExpressionParser.ParseCall("Var.player.health"),
-                "an output selector must be a function call, not a bare reference");
+            var segs = Line("a {{ Var.p.x and {{ Var.p.y }}");
+            Assert.AreEqual("{{ Var.p.x and ", segs[1].Text);
+            Assert.AreEqual("unclosed {{", segs[1].Error);
+            Assert.AreEqual("Var.p.y", segs[2].Expression.ToString(), "the later one still parses");
         }
     }
 }
