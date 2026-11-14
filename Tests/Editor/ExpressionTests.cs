@@ -272,6 +272,10 @@ namespace Tarinoi.Tests
             Assert.AreEqual("0", Dispatcher.FormatNumber(-0.0));
             Assert.AreEqual("1234567", Dispatcher.FormatNumber(1234567));
             Assert.AreEqual("0.30000000000000004", Dispatcher.FormatNumber(0.1 + 0.2));
+            Assert.AreEqual("10", Dispatcher.FormatNumber(10));
+            Assert.AreEqual("100", Dispatcher.FormatNumber(100));
+            Assert.AreEqual("0.001", Dispatcher.FormatNumber(0.001));
+            Assert.AreEqual("-10", Dispatcher.FormatNumber(-10));
         }
 
         // -- Entities and entity fields (§5.7) -----------------------------------------------
