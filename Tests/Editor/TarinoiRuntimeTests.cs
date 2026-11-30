@@ -712,12 +712,98 @@ namespace Tarinoi.Tests
             _h.Store.Add("c1", CardBuilder.Blank().Selector("Fn.g.PickPin()")
                 .Connect("success>>good", "failure>>bad"));
 
-            LogAssert.Expect(LogType.Error, new Regex("has no pin 'nonexistent'"));
+            LogAssert.Expect(LogType.Error, new Regex("has no pin for 'nonexistent'"));
             _h.Start("c1");
 
             Assert.AreEqual(1, _h.Errors.Count);
             Assert.AreEqual(0, _h.EndedCount, "stalling is not ending — the mistake stays visible");
             Assert.IsEmpty(_h.Lines);
+        }
+
+        void BooleanFork(string selector, params string[] connections)
+        {
+            _h.Store.Add("c1", CardBuilder.Blank().Selector(selector).Connect(connections));
+            foreach (var target in new[] { "p", "f", "t", "x" })
+            {
+                _h.Store.Add(target, CardBuilder.Line("At " + target).Mode("npc").To("flow:end"));
+            }
+        }
+
+        [Test]
+        public void ATrueSelectorFollowsThePassPin()
+        {
+            _h.Configure();
+            var spy = BindSpy();
+            BooleanFork("Fn.g.True()", "pass>>p", "fail>>f");
+
+            _h.Start("c1");
+
+            Assert.AreEqual("At p", _h.LastLine.Line);
+            CollectionAssert.AreEqual(new[] { "True" }, spy.Calls, "the selector runs once");
+        }
+
+        [Test]
+        public void AFalseSelectorFollowsTheFailPin()
+        {
+            _h.Configure();
+            BindSpy();
+            BooleanFork("Fn.g.False()", "pass>>p", "fail>>f");
+
+            _h.Start("c1");
+
+            Assert.AreEqual("At f", _h.LastLine.Line);
+        }
+
+        [Test]
+        public void ABooleanSelectorFallsBackToTrueAndFalsePins()
+        {
+            _h.Configure();
+            BindSpy();
+            BooleanFork("Fn.g.True()", "true>>t", "false>>x");
+
+            _h.Start("c1");
+
+            Assert.AreEqual("At t", _h.LastLine.Line);
+        }
+
+        [Test]
+        public void ABooleanSelectorPrefersPassOverTrue()
+        {
+            _h.Configure();
+            BindSpy();
+            BooleanFork("Fn.g.False()", "false>>x", "fail>>f", "pass>>p");
+
+            _h.Start("c1");
+
+            Assert.AreEqual("At f", _h.LastLine.Line);
+        }
+
+        [Test]
+        public void ABooleanSelectorMatchesPinNamesExactly()
+        {
+            _h.Configure();
+            BindSpy();
+            BooleanFork("Fn.g.True()", "Pass>>p", "fail>>f");
+
+            LogAssert.Expect(LogType.Error, new Regex("has no pin for 'true'"));
+            _h.Start("c1");
+
+            Assert.AreEqual(1, _h.Errors.Count);
+            Assert.IsEmpty(_h.Lines);
+        }
+
+        [Test]
+        public void TheStringTrueIsAPinNameNotABoolean()
+        {
+            _h.Configure();
+            var spy = BindSpy();
+            spy.PinToReturn = "true";
+            BooleanFork("Fn.g.PickPin()", "pass>>p", "fail>>f");
+
+            LogAssert.Expect(LogType.Error, new Regex("has no pin for 'true'"));
+            _h.Start("c1");
+
+            Assert.AreEqual(1, _h.Errors.Count, "only a real bool takes the pass/fail shorthand");
         }
 
         [Test]

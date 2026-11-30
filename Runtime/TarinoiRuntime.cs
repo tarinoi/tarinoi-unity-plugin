@@ -730,6 +730,27 @@ namespace Tarinoi
             await BuildChoicesFromTargetsAsync(defaultTargets, collectionId, cardId);
         }
 
+        static readonly string[] TruePins = { "pass", "true" };
+        static readonly string[] FalsePins = { "fail", "false" };
+
+        /// <summary>
+        /// The pin an output selector's result names, or "" if none. A <c>bool</c> is the
+        /// pass/fail shorthand: true takes "pass", else "true"; false takes "fail", else
+        /// "false". Any other result names the pin of that exact name.
+        /// </summary>
+        static string SelectorPin(object result, Dictionary<string, string> namedPins)
+        {
+            if (result is bool b)
+            {
+                foreach (var name in b ? TruePins : FalsePins)
+                {
+                    if (namedPins.ContainsKey(name)) return name;
+                }
+                return "";
+            }
+            return Str2(result);
+        }
+
         async Task FollowNamedPinsAsync(JObject card, string cardId, string collectionId,
             Dictionary<string, string> namedPins)
         {
@@ -742,15 +763,17 @@ namespace Tarinoi
             }
             else if (selector.Length > 0 && _dispatcher != null && _dispatcher.HasCall(selector))
             {
-                var pinName = Str2(_dispatcher.EvalCall(selector));
-                TarinoiLog.Debug($"output_selector '{selector}' [card:{cardId}] → '{pinName}'");
+                var result = _dispatcher.EvalCall(selector);
+                var pinName = SelectorPin(result, namedPins);
+                TarinoiLog.Debug($"output_selector '{selector}' [card:{cardId}] → {Str2(result)} → '{pinName}'");
 
                 if (!namedPins.TryGetValue(pinName, out var target) || string.IsNullOrEmpty(target))
                 {
                     // Deliberately stalls rather than guessing: the selector and the
                     // authored pins disagree, and picking one would hide the mistake.
                     _pendingSystemLines.Clear();
-                    var message = $"Card '{cardId}' has no pin '{pinName}', which its output "
+                    var returned = result is bool ? Str2(result).ToLowerInvariant() : Str2(result);
+                    var message = $"Card '{cardId}' has no pin for '{returned}', which its output "
                                   + $"selector returned. Pins available: {string.Join(", ", namedPins.Keys)}.";
                     TarinoiLog.Error("TarinoiRuntime: " + message);
                     DialogueError?.Invoke(message);
