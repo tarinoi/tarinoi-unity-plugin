@@ -761,11 +761,21 @@ namespace Tarinoi
                 TarinoiLog.Warn($"TarinoiRuntime: card '{cardId}' has an unfilled template in its "
                                 + $"output selector '{selector}' — asking for the pin instead.");
             }
-            else if (selector.Length > 0 && _dispatcher != null && _dispatcher.HasCall(selector))
+            else if (selector.Length > 0 && _dispatcher != null && _dispatcher.SelectorBound(selector))
             {
-                var result = _dispatcher.EvalCall(selector);
+                // A single call names the pin; any other selector is a condition (§5.5).
+                var result = _dispatcher.EvalSelector(selector);
                 var pinName = SelectorPin(result, namedPins);
                 TarinoiLog.Debug($"output_selector '{selector}' [card:{cardId}] → {Str2(result)} → '{pinName}'");
+
+                if (result == null)
+                {
+                    _pendingSystemLines.Clear();
+                    var failed = $"Card '{cardId}' has an output selector that could not be evaluated: '{selector}'.";
+                    TarinoiLog.Error("TarinoiRuntime: " + failed);
+                    DialogueError?.Invoke(failed);
+                    return;
+                }
 
                 if (!namedPins.TryGetValue(pinName, out var target) || string.IsNullOrEmpty(target))
                 {
@@ -792,7 +802,7 @@ namespace Tarinoi
             else if (selector.Length > 0)
             {
                 TarinoiLog.Error($"TarinoiRuntime: card '{cardId}' uses the output selector "
-                                 + $"'{selector}', which is not bound — asking for the pin instead.");
+                                 + $"'{selector}', which calls a function that is not bound — asking for the pin instead.");
             }
 
             _currentCard = card;

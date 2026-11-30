@@ -807,6 +807,61 @@ namespace Tarinoi.Tests
         }
 
         [Test]
+        public void AConditionSelectorThatIsTrueFollowsThePassPin()
+        {
+            _h.Configure();
+            var spy = BindSpy();
+            BooleanFork("Fn.g.True() && !Fn.g.False()", "pass>>p", "fail>>f");
+
+            _h.Start("c1");
+
+            Assert.AreEqual("At p", _h.LastLine.Line);
+            CollectionAssert.AreEqual(new[] { "True", "False" }, spy.Calls);
+        }
+
+        [Test]
+        public void AConditionSelectorThatIsFalseFollowsTheFailPinAndShortCircuits()
+        {
+            _h.Configure();
+            var spy = BindSpy();
+            BooleanFork("Fn.g.False() && Fn.g.Effect()", "true>>t", "false>>x");
+
+            _h.Start("c1");
+
+            Assert.AreEqual("At x", _h.LastLine.Line);
+            CollectionAssert.AreEqual(new[] { "False" }, spy.Calls, "&& never reaches Effect, so it doesn't run");
+        }
+
+        [Test]
+        public void AConditionSelectorCallingAnUnboundFunctionAsksForThePin()
+        {
+            _h.Configure();
+            var spy = BindSpy();
+            BooleanFork("Fn.g.True() && Fn.nope.Check()", "pass>>p", "fail>>f");
+
+            LogAssert.Expect(LogType.Error, new Regex("not bound"));
+            _h.Start("c1");
+
+            Assert.AreEqual(DialogueState.AwaitingPin, _h.Runtime.State);
+            CollectionAssert.IsEmpty(spy.Calls, "nothing runs until every call is bound");
+        }
+
+        [Test]
+        public void AConditionSelectorThatIsNotBooleanIsAnError()
+        {
+            _h.Configure();
+            BindSpy();
+            BooleanFork("Fn.g.False() || Fn.g.PickPin()", "pass>>p", "fail>>f");
+
+            LogAssert.Expect(LogType.Error, new Regex("not true or false"));
+            LogAssert.Expect(LogType.Error, new Regex("could not be evaluated"));
+            _h.Start("c1");
+
+            Assert.AreEqual(1, _h.Errors.Count, "not routed to fail: a broken selector stops the dialogue");
+            Assert.IsEmpty(_h.Lines);
+        }
+
+        [Test]
         public void AnUnboundSelectorFallsBackToPickingThePinByHand()
         {
             _h.Configure();

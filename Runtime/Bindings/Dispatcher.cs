@@ -168,6 +168,80 @@ namespace Tarinoi.Bindings
             return ValueOrReport(expr, Eval(ast, false), "call");
         }
 
+        /// <summary>
+        /// Evaluates an output selector (§5.5). A single call gives the call's result; any
+        /// other expression is a condition, so true or false. Returns null when it can't be
+        /// evaluated, or when a condition isn't true or false (logged once).
+        /// </summary>
+        public object EvalSelector(string expr)
+        {
+            var ast = Ast(expr);
+            if (ast == null)
+            {
+                return null;
+            }
+
+            if (ast is CallNode)
+            {
+                return EvalCall(expr);
+            }
+
+            var value = Eval(ast, false);
+            if (value is EvalError error)
+            {
+                Report(expr, $"output selector '{expr}' failed: {error.Message}");
+                return null;
+            }
+
+            if (!(value is bool))
+            {
+                Report(expr, $"output selector '{expr}' is {Describe(value)}, not true or false");
+                return null;
+            }
+
+            return value;
+        }
+
+        /// <summary>
+        /// Whether every function an expression calls is bound: whether an output selector
+        /// can route at all. Text that doesn't parse counts as bound, so that evaluating it
+        /// reports the error.
+        /// </summary>
+        public bool SelectorBound(string expr)
+        {
+            var parsed = Parsed(expr);
+            return !parsed.Ok || CallsBound(parsed.Ast);
+        }
+
+        bool CallsBound(ExprNode node)
+        {
+            switch (node)
+            {
+                case CallNode call:
+                    var impl = _registry.GetFunctions(call.Collection);
+                    if (impl == null || !impl.HasFunction(call.Name))
+                    {
+                        return false;
+                    }
+
+                    foreach (var arg in call.Args)
+                    {
+                        if (!CallsBound(arg))
+                        {
+                            return false;
+                        }
+                    }
+
+                    return true;
+                case UnaryNode unary:
+                    return CallsBound(unary.Operand);
+                case BinaryNode binary:
+                    return CallsBound(binary.Left) && CallsBound(binary.Right);
+                default:
+                    return true;
+            }
+        }
+
         /// <summary>Evaluates any expression and returns its value; null when it fails.</summary>
         public object EvalValue(string expr)
         {
