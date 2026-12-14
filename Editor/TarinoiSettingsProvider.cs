@@ -83,7 +83,7 @@ namespace Tarinoi.Editor
 
                 if (GUILayout.Button(hasToken ? "Change…" : "Set…", GUILayout.Width(80)))
                 {
-                    CredentialWindow.Show();
+                    CredentialWindow.Open();
                 }
 
                 using (new EditorGUI.DisabledScope(!hasToken))

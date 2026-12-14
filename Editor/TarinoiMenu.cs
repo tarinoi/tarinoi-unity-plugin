@@ -164,7 +164,7 @@ namespace Tarinoi.Editor
         // -------------------------------------------------------------------------
 
         [MenuItem(Root + "Set API token…", priority = 40)]
-        public static void SetApiToken() => CredentialWindow.Show();
+        public static void SetApiToken() => CredentialWindow.Open();
 
         // -------------------------------------------------------------------------
         // Snapshot and cleanup

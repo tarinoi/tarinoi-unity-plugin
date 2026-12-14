@@ -17,7 +17,7 @@ namespace Tarinoi.Editor
     {
         string _token = "";
 
-        internal static void Show()
+        internal static void Open()
         {
             var window = CreateInstance<CredentialWindow>();
             window.titleContent = new GUIContent("Tarinoi API token");
