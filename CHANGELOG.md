@@ -9,10 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.0] - unreleased
 
-Needs Tarinoi with the November 2026 expression changes. Data format stays
-`2.0.0`.
+For Tarinoi 0.9.15. Data format stays `2.0.0`.
 
 ### Added
+- **Pass/fail output selectors.** An output selector that returns `true`
+  follows the pin named `pass` (or `true`), and `false` follows `fail` (or
+  `false`). A selector can also be a condition, built as an input pin's is. A
+  string still names its pin exactly. A result with no wired pin to follow is
+  an error that ends the dialogue.
 - **Values in lines.** `{{ … }}` in a line's text is filled in when the line
   is shown: variables, list options, entities and entity fields, calls to pure
   functions, operators, and `||` / `??` fallbacks. `DialogueLine.Line` and
@@ -37,6 +41,8 @@ Needs Tarinoi with the November 2026 expression changes. Data format stays
   and `CardVisitCount`. An existing `TarinoiCoreFunctions.cs` is yours and is
   not overwritten: validation reports it as out of date; delete it and
   regenerate to get the new set, or merge by hand.
+- The user guide for this version ships with the package, in `Documentation~/`.
+- Tested on Unity 6.7 LTS (6000.7).
 
 ### Changed
 - **Conditions fail closed.** A condition that doesn't parse, fails to
@@ -54,6 +60,11 @@ Needs Tarinoi with the November 2026 expression changes. Data format stays
 - `Ent.*` references take Tarinoi's four segments, `Ent.template.group.entity`;
   the game's bound entity collection is looked up by the group.
 - `Dispatcher.EvalCall` returns null, not `""`, when there is nothing to call.
+- `CredentialWindow.Show()` is now `CredentialWindow.Open()`; the old name hid
+  `EditorWindow.Show`.
+
+### Fixed
+- An output selector returning a bool matched no pin: it read as `"True"`.
 
 ## [0.2.0] - 2026-09-28
 
