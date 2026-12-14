@@ -66,16 +66,18 @@ Worth doing while the package is pre-1.0 and the API is still moving.
 
 ## Getting started
 
-**https://tarinoi.app/docs/plugins/unity.html** — the full guide: configuration, bindings,
-events, trigger components, shipping a build, and troubleshooting.
+[`Documentation~/unity.md`](Documentation~/unity.md) is the full guide: configuration,
+bindings, events, trigger components, shipping a build, and troubleshooting. It is written for
+this version of the package and installs with it. The latest version is at
+https://tarinoi.app/docs/plugins/unity.html.
 
 Import the **Quickstart** sample from the Package Manager window for a scene that plays
 dialogue with a place to register your own bindings.
 
 Related:
 
-- [What the plugins do and don't do](https://tarinoi.app/docs/plugins/)
-- [Writing your own integration](https://tarinoi.app/docs/plugins/writing_your_own.html) — the engine-agnostic data contract
+- [What the plugins do and don't do](Documentation~/overview.md)
+- [Writing your own integration](Documentation~/writing_your_own.md) — the engine-agnostic data contract
 - [Adapting a plugin](https://tarinoi.app/docs/plugins/adapting.html) — forking, porting, and the traps we hit
 
 ## License
